@@ -1,4 +1,5 @@
 import { requireAdminAction } from '@/lib/primitives/auth-guard'
+import { escapePostgrestFilterValue } from '@/lib/primitives/sanitize'
 import { NextRequest, NextResponse } from 'next/server'
 import { auth } from '@clerk/nextjs/server'
 import { createServerSupabaseClient } from '@/lib/supabase-auth'
@@ -57,13 +58,16 @@ export async function GET(request: NextRequest) {
           .select('*', { count: 'exact', head: true })
           .eq('article_id', article.id)
 
-        // Get chat sessions that referenced this article
-        const { count: chatReferences } = await supabase
-          .from('chat_messages')
-          .select('*', { count: 'exact', head: true })
-          .ilike('content', `%${article.title}%`)
-          .gte('created_at', startDate.toISOString())
-          .lte('created_at', endDate.toISOString())
+        // Get chat sessions that referenced this article (escaped PostgREST LIKE wildcards)
+        const escapedTitle = escapePostgrestFilterValue(article.title || '')
+        const { count: chatReferences } = escapedTitle
+          ? await supabase
+              .from('chat_messages')
+              .select('*', { count: 'exact', head: true })
+              .ilike('content', `%${escapedTitle}%`)
+              .gte('created_at', startDate.toISOString())
+              .lte('created_at', endDate.toISOString())
+          : { count: 0 }
 
         // Calculate metrics
         const avgTimeOnPage = 3.5 // Would need real tracking

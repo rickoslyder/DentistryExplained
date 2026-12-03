@@ -1,3 +1,5 @@
+'use client'
+
 import { smartTemplates } from './mdx-smart-templates'
 
 export interface AISuggestion {

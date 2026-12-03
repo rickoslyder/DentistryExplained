@@ -1,33 +1,24 @@
 import { requireAdminAction } from '@/lib/primitives/auth-guard'
-import { handleCorsPreflight } from '@/lib/primitives/api-boundary'
+import {
+  handleBoundaryError,
+  handleCorsPreflight,
+  readBoundedJson,
+} from '@/lib/primitives/api-boundary'
+import { buildConfiguredProxyFetchOptions, safeFetch } from '@/lib/primitives/http-safe'
 import { NextRequest, NextResponse } from 'next/server'
-import { auth } from '@clerk/nextjs/server'
-import { createServerSupabaseClient } from '@/lib/supabase-auth'
 
 export async function POST(request: NextRequest) {
-  const _adminGuard = await requireAdminAction('use_admin_ai')
-  if (!_adminGuard.ok) return _adminGuard.response
+  const guard = await requireAdminAction('use_admin_ai')
+  if (!guard.ok) return guard.response
 
   try {
-    const { userId } = await auth()
-    
-    if (!userId) {
-      return new NextResponse('Unauthorized', { status: 401 })
-    }
-    
-    // Check if user is admin
-    const supabase = await createServerSupabaseClient()
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('role')
-      .eq('clerk_id', userId)
-      .single()
-    
-    if (!profile || profile.role !== 'admin') {
-      return new NextResponse('Forbidden', { status: 403 })
-    }
-    
-    const body = await request.json()
+    const body = await readBoundedJson<{
+      model?: string
+      temperature?: number
+      maxTokens?: number
+      systemPrompt?: string
+      testMessage?: string
+    }>(request)
     const { model, temperature, maxTokens, systemPrompt, testMessage } = body
     
     if (!model || !testMessage) {
@@ -36,51 +27,55 @@ export async function POST(request: NextRequest) {
     
     // Test the model with a simple chat completion
     const startTime = Date.now()
+    const proxyUrl = process.env.LITELLM_PROXY_URL || ''
     
-    const response = await fetch(`${process.env.LITELLM_PROXY_URL}/v1/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${process.env.LITELLM_API_KEY}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model,
-        messages: [
-          {
-            role: 'system',
-            content: systemPrompt || 'You are a helpful assistant.',
-          },
-          {
-            role: 'user',
-            content: testMessage,
-          },
-        ],
-        temperature: temperature || 0.7,
-        max_tokens: maxTokens || 500,
-        stream: false,
-      }),
-    })
+    const response = await safeFetch(
+      `${proxyUrl}/v1/chat/completions`,
+      buildConfiguredProxyFetchOptions(proxyUrl, {
+        method: 'POST',
+        timeoutMs: 30_000,
+        signal: request.signal,
+        headers: {
+          'Authorization': `Bearer ${process.env.LITELLM_API_KEY}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model,
+          messages: [
+            {
+              role: 'system',
+              content: systemPrompt || 'You are a helpful assistant.',
+            },
+            {
+              role: 'user',
+              content: testMessage,
+            },
+          ],
+          temperature: temperature || 0.7,
+          max_tokens: maxTokens || 500,
+          stream: false,
+        }),
+      })
+    )
     
     const responseTime = Date.now() - startTime
     
     if (!response.ok) {
-      const errorText = await response.text()
-      console.error('LiteLLM test error:', errorText)
-      return new NextResponse(
-        JSON.stringify({ 
-          success: false, 
-          error: `Model test failed: ${response.statusText}`,
-          details: errorText,
-        }),
-        { status: response.status, headers: { 'Content-Type': 'application/json' } }
+      console.error('LiteLLM test error:', response.status)
+      return NextResponse.json(
+        {
+          success: false,
+          error: 'Model test failed',
+        },
+        { status: response.status >= 400 && response.status < 600 ? response.status : 502 }
       )
     }
     
-    const data = await response.json()
+    const data = await response.json() as any
     
     return NextResponse.json({
       success: true,
-      response: data.choices[0].message.content,
+      response: data.choices?.[0]?.message?.content,
       usage: data.usage,
       model: data.model,
       responseTime,
@@ -88,15 +83,7 @@ export async function POST(request: NextRequest) {
       costs: calculateTokenCosts(model, data.usage),
     })
   } catch (error) {
-    console.error('Error testing model:', error)
-    return new NextResponse(
-      JSON.stringify({ 
-        success: false, 
-        error: 'Failed to test model',
-        details: error instanceof Error ? error.message : 'Unknown error',
-      }),
-      { status: 500, headers: { 'Content-Type': 'application/json' } }
-    )
+    return handleBoundaryError(error, 'admin-ai-test-model')
   }
 }
 

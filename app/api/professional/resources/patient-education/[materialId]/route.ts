@@ -1,45 +1,36 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { auth } from '@clerk/nextjs/server'
-import { createServerSupabaseClient } from '@/lib/supabase-auth'
-import { generateEducationMaterialPDF } from '@/lib/pdf/education-materials'
+import { requireAuthenticated } from '@/lib/primitives/auth-guard'
+import { handleBoundaryError } from '@/lib/primitives/api-boundary'
+import { sanitizeContentDispositionFilename } from '@/lib/primitives/sanitize'
+import {
+  generateEducationMaterialPDF,
+  isValidEducationMaterialId,
+} from '@/lib/pdf/education-materials'
 
 export async function GET(
   req: NextRequest,
   _routeContext: { params: Promise<{ materialId: string }> }
 ) {
-  const params = await _routeContext.params
   try {
-    const { userId } = await auth()
-    if (!userId) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
+    const params = await _routeContext.params
+    const authResult = await requireAuthenticated()
+    if (!authResult.ok) return authResult.response
 
-    const supabase = await createServerSupabaseClient()
-    
-    // First get the user's profile with the Supabase ID
-    const { data: profile, error: profileError } = await supabase
-      .from('profiles')
-      .select('id, user_type')
-      .eq('clerk_id', userId)
-      .single()
-
-    if (profileError || !profile) {
-      console.error('[Patient Education] Profile fetch error:', profileError)
-      return NextResponse.json({ error: 'User profile not found' }, { status: 404 })
-    }
-
-    if (profile.user_type !== 'professional') {
+    if (authResult.profile.user_type !== 'professional' && authResult.role !== 'admin') {
       return NextResponse.json(
         { error: 'Professional account required' },
         { status: 403 }
       )
     }
-    
-    // Check if this is a preview request
+
+    // Validate materialId against canonical allowlist (rejects prototype keys & header injection)
+    if (!isValidEducationMaterialId(params.materialId)) {
+      return NextResponse.json({ error: 'Education material template not found' }, { status: 404 })
+    }
+
     const { searchParams } = new URL(req.url)
     const isPreview = searchParams.get('preview') === 'true'
 
-    // For downloads, verify user is professionally verified
     let practiceDetails = {
       practiceName: 'Preview Only',
       practiceAddress: 'Professional verification required for customization',
@@ -48,12 +39,12 @@ export async function GET(
     }
 
     if (!isPreview) {
-      const { data: verification } = await supabase
+      const { data: verification } = await authResult.supabase
         .from('professional_verifications')
         .select('*')
-        .eq('user_id', profile.id) // Use the Supabase profile ID, not Clerk ID
+        .eq('user_id', authResult.profileId)
         .eq('verification_status', 'verified')
-        .single()
+        .maybeSingle()
 
       if (!verification) {
         return NextResponse.json({ error: 'Professional verification required' }, { status: 403 })
@@ -67,20 +58,23 @@ export async function GET(
       }
     }
 
-    // Generate PDF based on material ID
     const pdfBuffer = await generateEducationMaterialPDF(params.materialId, practiceDetails)
+    const safeFileName = sanitizeContentDispositionFilename(
+      isPreview
+        ? `${params.materialId}-preview.pdf`
+        : `${params.materialId}-patient-education.pdf`
+    )
 
-    // Return PDF
     return new NextResponse(pdfBuffer, {
       headers: {
         'Content-Type': 'application/pdf',
-        'Content-Disposition': isPreview 
-          ? `inline; filename="${params.materialId}-preview.pdf"`
-          : `attachment; filename="${params.materialId}-patient-education.pdf"`,
+        'Content-Disposition': isPreview
+          ? `inline; filename="${safeFileName}"`
+          : `attachment; filename="${safeFileName}"`,
+        'X-Content-Type-Options': 'nosniff',
       },
     })
   } catch (error) {
-    console.error('Education material generation error:', error)
-    return NextResponse.json({ error: 'Failed to generate education material' }, { status: 500 })
+    return handleBoundaryError(error, 'patient-education-pdf')
   }
 }

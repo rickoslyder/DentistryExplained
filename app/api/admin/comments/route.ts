@@ -117,7 +117,10 @@ const updateCommentHandler = compose(
     }
 
     if (validatedData.status) {
-      const currentStatus = normalizeModerationStatus(existing.status) ?? 'pending'
+      const currentStatus = normalizeModerationStatus(existing.status)
+      if (!currentStatus) {
+        return ApiErrors.conflict('Comment has unrecognized moderation status', undefined, requestId)
+      }
       if (!canRoleModerateComment(guard.role, currentStatus, validatedData.status)) {
         return ApiErrors.conflict(
           `Illegal moderation transition from '${currentStatus}' to '${validatedData.status}'`,

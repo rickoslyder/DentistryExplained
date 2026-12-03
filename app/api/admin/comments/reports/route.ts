@@ -114,10 +114,40 @@ const updateReportHandler = compose(
       const commentObj = Array.isArray((report as any).comments)
         ? (report as any).comments[0]
         : (report as any).comments
-      const currentStatus = normalizeModerationStatus(commentObj?.status) ?? 'pending'
+      const currentStatus = normalizeModerationStatus(commentObj?.status)
+      if (!currentStatus) {
+        return ApiErrors.conflict(
+          'Comment has missing or unrecognized moderation status',
+          undefined,
+          requestId
+        )
+      }
       if (!canRoleModerateComment(guard.role, currentStatus, validatedData.commentAction)) {
         return ApiErrors.conflict(
           `Illegal moderation transition from '${currentStatus}' to '${validatedData.commentAction}'`,
+          undefined,
+          requestId
+        )
+      }
+
+      // Enforce atomic CAS on comments.status BEFORE marking report resolved
+      const { data: updatedComment, error: commentError } = await guard.supabase
+        .from('comments')
+        .update({
+          status: validatedData.commentAction,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', report.comment_id)
+        .eq('status', commentObj.status)
+        .select('id')
+        .maybeSingle()
+
+      if (commentError) {
+        return ApiErrors.fromDatabaseError(commentError, 'update_comment_status', requestId)
+      }
+      if (!updatedComment) {
+        return ApiErrors.conflict(
+          'Comment moderation status changed concurrently; reload and retry',
           undefined,
           requestId
         )
@@ -136,20 +166,6 @@ const updateReportHandler = compose(
 
     if (reportError) {
       return ApiErrors.fromDatabaseError(reportError, 'update_report', requestId)
-    }
-
-    if (validatedData.commentAction) {
-      const { error: commentError } = await guard.supabase
-        .from('comments')
-        .update({
-          status: validatedData.commentAction,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', report.comment_id)
-
-      if (commentError) {
-        return ApiErrors.fromDatabaseError(commentError, 'update_comment_status', requestId)
-      }
     }
 
     await guard.supabase

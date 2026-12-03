@@ -101,14 +101,38 @@ export async function readBoundedBytes(
   const chunks: Uint8Array[] = []
   let totalBytes = 0
 
+  const signal = request.signal
+  let onAbort: (() => void) | null = null
+  let abortPromise: Promise<never> | null = null
+
+  if (signal) {
+    abortPromise = new Promise<never>((_resolve, reject) => {
+      onAbort = () => {
+        void reader.cancel().catch(() => {})
+        reject(new ClientClosedRequestError())
+      }
+      if (signal.aborted) {
+        onAbort()
+      } else {
+        signal.addEventListener('abort', onAbort, { once: true })
+      }
+    })
+    // Prevent unhandled rejection if abort fires after normal completion
+    abortPromise.catch(() => {})
+  }
+
   try {
     while (true) {
-      if (request.signal?.aborted) {
+      if (signal?.aborted) {
         await reader.cancel().catch(() => {})
         throw new ClientClosedRequestError()
       }
 
-      const { done, value } = await reader.read()
+      const readPromise = reader.read()
+      const { done, value } = abortPromise
+        ? await Promise.race([readPromise, abortPromise])
+        : await readPromise
+
       if (done) break
       if (!value || value.byteLength === 0) continue
 
@@ -124,11 +148,14 @@ export async function readBoundedBytes(
     if (error instanceof PayloadTooLargeError || error instanceof ClientClosedRequestError) {
       throw error
     }
-    if (isAbortError(error) || request.signal?.aborted) {
+    if (isAbortError(error) || signal?.aborted) {
       throw new ClientClosedRequestError()
     }
     throw error
   } finally {
+    if (signal && onAbort) {
+      signal.removeEventListener('abort', onAbort)
+    }
     try {
       reader.releaseLock()
     } catch {
@@ -202,25 +229,39 @@ export async function readBoundedJson<T = unknown>(
 
 /**
  * Streaming bounded FormData reader backed by readBoundedBytes (`request.body.getReader()`),
- * enforcing a hard byte cap even for chunked multipart uploads without Content-Length.
+ * enforcing a hard byte cap and maximum multipart part count without duplicating the buffer.
  */
 export async function readBoundedFormData(
   request: Request,
-  maxBytes: number = SECURITY_LIMITS.mediaUploadBytes + 64 * 1024
+  maxBytes: number = SECURITY_LIMITS.mediaUploadBytes + 64 * 1024,
+  maxParts: number = SECURITY_LIMITS.maxMultipartParts
 ): Promise<FormData> {
   const contentType = request.headers.get('content-type')
   if (!contentType) {
     throw new InvalidJsonBodyError('Missing Content-Type header for form upload')
   }
   const bytes = await readBoundedBytes(request, maxBytes)
-  const boundedResponse = new Response(Buffer.from(bytes), {
+  // Zero-copy view over the underlying ArrayBuffer
+  const zeroCopyView = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const boundedResponse = new Response(zeroCopyView, {
     headers: { 'content-type': contentType },
   })
+  let formData: FormData
   try {
-    return await boundedResponse.formData()
+    formData = await boundedResponse.formData()
   } catch {
     throw new InvalidJsonBodyError('Malformed form data request body')
   }
+
+  let partCount = 0
+  for (const _entry of formData.entries()) {
+    partCount += 1
+    if (partCount > maxParts) {
+      throw new PayloadTooLargeError(maxBytes)
+    }
+  }
+
+  return formData
 }
 
 // ============================================================================

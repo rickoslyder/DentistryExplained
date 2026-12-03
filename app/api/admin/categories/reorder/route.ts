@@ -1,8 +1,6 @@
 import { requireAdminAction } from '@/lib/primitives/auth-guard'
-import { handleCorsPreflight } from '@/lib/primitives/api-boundary'
+import { handleCorsPreflight, readBoundedJson, handleBoundaryError } from '@/lib/primitives/api-boundary'
 import { NextRequest, NextResponse } from 'next/server'
-import { auth } from '@clerk/nextjs/server'
-import { createServerSupabaseClient } from '@/lib/supabase-auth'
 import { z } from 'zod'
 
 // Schema for reordering
@@ -19,26 +17,10 @@ export async function POST(request: NextRequest) {
   if (!_adminGuard.ok) return _adminGuard.response
 
   try {
-    const { userId } = await auth()
-    if (!userId) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
-
-    const supabase = await createServerSupabaseClient()
-    
-    // Check admin access
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('role')
-      .eq('clerk_id', userId)
-      .single()
-    
-    if (!profile || !['admin', 'editor'].includes(profile.role || '')) {
-      return NextResponse.json({ error: 'Access denied' }, { status: 403 })
-    }
+    const supabase = _adminGuard.supabase
 
     // Parse and validate request body
-    const body = await request.json()
+    const body = await readBoundedJson(request)
     const { updates } = reorderSchema.parse(body)
 
     // Update each category's display order
@@ -53,18 +35,7 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({ success: true })
   } catch (error) {
-    if (error instanceof z.ZodError) {
-      return NextResponse.json(
-        { error: 'Validation error', details: error.errors },
-        { status: 400 }
-      )
-    }
-    
-    console.error('Reorder categories error:', error)
-    return NextResponse.json(
-      { error: 'Internal server error' },
-      { status: 500 }
-    )
+    return handleBoundaryError(error, 'admin-categories-reorder')
   }
 }
 

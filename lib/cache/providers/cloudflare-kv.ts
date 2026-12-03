@@ -19,6 +19,7 @@ import {
   chunk,
   retry
 } from '../utils/helpers'
+import { buildConfiguredProxyFetchOptions, safeFetch } from '@/lib/primitives/http-safe'
 
 interface KVMetadata {
   tags?: string[]
@@ -75,9 +76,13 @@ export class CloudflareKVProvider extends BaseCacheProvider {
     })
   }
 
+  private kvFetch(url: string, init: RequestInit): Promise<Response> {
+    return safeFetch(url, buildConfiguredProxyFetchOptions(this.apiUrl, init))
+  }
+
   private async testConnection(): Promise<void> {
     try {
-      const response = await fetch(
+      const response = await this.kvFetch(
         `${this.apiUrl}/accounts/${this.accountId}/storage/kv/namespaces/${this.namespaceId}`,
         { 
           method: 'GET',
@@ -104,7 +109,7 @@ export class CloudflareKVProvider extends BaseCacheProvider {
   protected async _get<T>(key: string): Promise<T | null> {
     try {
       const response = await retry(() => 
-        fetch(this.getKVUrl(key), {
+        this.kvFetch(this.getKVUrl(key), {
           method: 'GET',
           headers: this.headers
         })
@@ -163,7 +168,7 @@ export class CloudflareKVProvider extends BaseCacheProvider {
       }
 
       const response = await retry(() =>
-        fetch(this.getKVUrl(key), {
+        this.kvFetch(this.getKVUrl(key), {
           method: 'PUT',
           headers: this.headers,
           body: JSON.stringify(body)
@@ -194,7 +199,7 @@ export class CloudflareKVProvider extends BaseCacheProvider {
   protected async _delete(key: string): Promise<boolean> {
     try {
       const response = await retry(() =>
-        fetch(this.getKVUrl(key), {
+        this.kvFetch(this.getKVUrl(key), {
           method: 'DELETE',
           headers: this.headers
         })
@@ -216,7 +221,7 @@ export class CloudflareKVProvider extends BaseCacheProvider {
   protected async _exists(key: string): Promise<boolean> {
     try {
       const response = await retry(() =>
-        fetch(this.getKVUrl(key), {
+        this.kvFetch(this.getKVUrl(key), {
           method: 'HEAD',
           headers: this.headers
         })
@@ -247,7 +252,7 @@ export class CloudflareKVProvider extends BaseCacheProvider {
       
       for (const batch of batches) {
         const response = await retry(() =>
-          fetch(
+          this.kvFetch(
             `${this.apiUrl}/accounts/${this.accountId}/storage/kv/namespaces/${this.namespaceId}/bulk`,
             {
               method: 'DELETE',
@@ -305,7 +310,7 @@ export class CloudflareKVProvider extends BaseCacheProvider {
         }
 
         const response = await retry(() =>
-          fetch(url.toString(), {
+          this.kvFetch(url.toString(), {
             method: 'GET',
             headers: this.headers
           })
@@ -342,7 +347,7 @@ export class CloudflareKVProvider extends BaseCacheProvider {
       url.searchParams.set('limit', '1')
 
       const response = await retry(() =>
-        fetch(url.toString(), {
+        this.kvFetch(url.toString(), {
           method: 'GET',
           headers: this.headers
         })
@@ -434,7 +439,7 @@ export class CloudflareKVProvider extends BaseCacheProvider {
       
       for (const batch of batches) {
         const response = await retry(() =>
-          fetch(
+          this.kvFetch(
             `${this.apiUrl}/accounts/${this.accountId}/storage/kv/namespaces/${this.namespaceId}/bulk`,
             {
               method: 'PUT',
@@ -495,7 +500,7 @@ export class CloudflareKVProvider extends BaseCacheProvider {
     url.searchParams.set('limit', '1')
 
     try {
-      const response = await fetch(url.toString(), {
+      const response = await this.kvFetch(url.toString(), {
         method: 'GET',
         headers: this.headers
       })

@@ -1,8 +1,12 @@
 import { requireAdminAction } from '@/lib/primitives/auth-guard'
+import {
+  handleBoundaryError,
+  handleCorsPreflight,
+  readBoundedJson,
+  safeJsonParse,
+} from '@/lib/primitives/api-boundary'
 import { NextRequest, NextResponse } from 'next/server'
-import { createServerSupabaseClient } from '@/lib/supabase-auth'
 import { z } from 'zod'
-import { auth } from '@clerk/nextjs/server'
 import { GoogleGenerativeAI } from '@google/generative-ai'
 
 // Schema for metadata suggestions
@@ -75,33 +79,17 @@ const geminiResponseSchema = {
 }
 
 export async function POST(request: NextRequest) {
-  const _adminGuard = await requireAdminAction('manage_glossary')
-  if (!_adminGuard.ok) return _adminGuard.response
+  const guard = await requireAdminAction('manage_glossary')
+  if (!guard.ok) return guard.response
 
   // Create a unique ID for this enhancement session
   const sessionId = crypto.randomUUID()
-  
+
   try {
-    // Check authentication
-    const { userId } = await auth()
-    if (!userId) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
+    const supabase = guard.supabase
 
-    // Validate user is admin
-    const supabase = await createServerSupabaseClient()
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('role')
-      .eq('clerk_id', userId)
-      .single()
-
-    if (!profile || profile.role !== 'admin') {
-      return NextResponse.json({ error: 'Admin access required' }, { status: 403 })
-    }
-
-    // Parse and validate request
-    const body = await request.json()
+    // Parse and validate bounded request body
+    const body = await readBoundedJson(request)
     const { term_ids, fields } = requestSchema.parse(body)
 
     // Get terms needing metadata
@@ -211,10 +199,10 @@ Only suggest values for fields that are currently null or empty.`
 
       try {
         const result = await model.generateContent(prompt)
-        const response = JSON.parse(result.response.text())
+        const response = safeJsonParse<{ suggestions?: unknown[] }>(result.response.text())
         
         // Validate each suggestion
-        for (const suggestion of response.suggestions) {
+        for (const suggestion of response.suggestions || []) {
           try {
             const validated = metadataSuggestionSchema.parse(suggestion)
             allSuggestions.push(validated)
@@ -241,18 +229,10 @@ Only suggest values for fields that are currently null or empty.`
     })
 
   } catch (error) {
-    console.error('Metadata enhancement error:', error)
-    
-    if (error instanceof z.ZodError) {
-      return NextResponse.json({ 
-        error: 'Invalid request', 
-        details: error.errors 
-      }, { status: 400 })
-    }
-
-    return NextResponse.json({ 
-      error: 'Failed to enhance metadata',
-      message: error instanceof Error ? error.message : 'Unknown error'
-    }, { status: 500 })
+    return handleBoundaryError(error, 'admin-glossary-enhance-metadata')
   }
+}
+
+export async function OPTIONS(request: NextRequest) {
+  return handleCorsPreflight(request, ['POST', 'OPTIONS'])
 }

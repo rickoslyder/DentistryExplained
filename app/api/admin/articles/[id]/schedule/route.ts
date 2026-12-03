@@ -1,8 +1,6 @@
 import { requireAdminAction } from '@/lib/primitives/auth-guard'
-import { handleCorsPreflight } from '@/lib/primitives/api-boundary'
+import { handleCorsPreflight, readBoundedJson, handleBoundaryError } from '@/lib/primitives/api-boundary'
 import { NextRequest, NextResponse } from 'next/server'
-import { auth } from '@clerk/nextjs/server'
-import { createServerSupabaseClient } from '@/lib/supabase-auth'
 
 export async function GET(
   request: NextRequest,
@@ -13,24 +11,7 @@ export async function GET(
   if (!_adminGuard.ok) return _adminGuard.response
 
   try {
-    const { userId } = await auth()
-    
-    if (!userId) {
-      return new NextResponse('Unauthorized', { status: 401 })
-    }
-    
-    const supabase = await createServerSupabaseClient()
-    
-    // Check if user is admin
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('role')
-      .eq('clerk_id', userId)
-      .single()
-    
-    if (!profile || profile.role !== 'admin') {
-      return new NextResponse('Forbidden', { status: 403 })
-    }
+    const supabase = _adminGuard.supabase
     
     // Get active schedule for the article
     const { data: schedule, error } = await supabase
@@ -47,8 +28,7 @@ export async function GET(
     
     return NextResponse.json({ schedule: schedule || null })
   } catch (error) {
-    console.error('Error in GET /api/admin/articles/[id]/schedule:', error)
-    return new NextResponse('Internal Server Error', { status: 500 })
+    return handleBoundaryError(error, 'admin-article-schedule-get')
   }
 }
 
@@ -61,26 +41,8 @@ export async function POST(
   if (!_adminGuard.ok) return _adminGuard.response
 
   try {
-    const { userId } = await auth()
-    
-    if (!userId) {
-      return new NextResponse('Unauthorized', { status: 401 })
-    }
-    
-    const supabase = await createServerSupabaseClient()
-    
-    // Check if user is admin
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('id, role')
-      .eq('clerk_id', userId)
-      .single()
-    
-    if (!profile || profile.role !== 'admin') {
-      return new NextResponse('Forbidden', { status: 403 })
-    }
-    
-    const body = await request.json()
+    const supabase = _adminGuard.supabase
+    const body = await readBoundedJson<{ scheduled_at?: string }>(request)
     const { scheduled_at } = body
     
     if (!scheduled_at) {
@@ -89,7 +51,7 @@ export async function POST(
     
     // Validate scheduled time is in the future
     const scheduledDate = new Date(scheduled_at)
-    if (scheduledDate <= new Date()) {
+    if (Number.isNaN(scheduledDate.getTime()) || scheduledDate <= new Date()) {
       return new NextResponse('Scheduled time must be in the future', { status: 400 })
     }
     
@@ -121,7 +83,7 @@ export async function POST(
       .insert({
         article_id: params.id,
         scheduled_at,
-        created_by: profile.id,
+        created_by: _adminGuard.profileId,
         status: 'pending'
       })
       .select()
@@ -146,7 +108,7 @@ export async function POST(
     await supabase
       .from('activity_logs')
       .insert({
-        user_id: profile.id,
+        user_id: _adminGuard.profileId,
         action: 'schedule',
         resource_type: 'article',
         resource_id: params.id,
@@ -159,8 +121,7 @@ export async function POST(
     
     return NextResponse.json({ schedule })
   } catch (error) {
-    console.error('Error in POST /api/admin/articles/[id]/schedule:', error)
-    return new NextResponse('Internal Server Error', { status: 500 })
+    return handleBoundaryError(error, 'admin-article-schedule-post')
   }
 }
 
@@ -173,24 +134,7 @@ export async function DELETE(
   if (!_adminGuard.ok) return _adminGuard.response
 
   try {
-    const { userId } = await auth()
-    
-    if (!userId) {
-      return new NextResponse('Unauthorized', { status: 401 })
-    }
-    
-    const supabase = await createServerSupabaseClient()
-    
-    // Check if user is admin
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('id, role')
-      .eq('clerk_id', userId)
-      .single()
-    
-    if (!profile || profile.role !== 'admin') {
-      return new NextResponse('Forbidden', { status: 403 })
-    }
+    const supabase = _adminGuard.supabase
     
     // Get article details
     const { data: article } = await supabase
@@ -228,7 +172,7 @@ export async function DELETE(
     await supabase
       .from('activity_logs')
       .insert({
-        user_id: profile.id,
+        user_id: _adminGuard.profileId,
         action: 'cancel_schedule',
         resource_type: 'article',
         resource_id: params.id,
@@ -238,8 +182,7 @@ export async function DELETE(
     
     return new NextResponse(null, { status: 204 })
   } catch (error) {
-    console.error('Error in DELETE /api/admin/articles/[id]/schedule:', error)
-    return new NextResponse('Internal Server Error', { status: 500 })
+    return handleBoundaryError(error, 'admin-article-schedule-delete')
   }
 }
 

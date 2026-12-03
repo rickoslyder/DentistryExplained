@@ -8,21 +8,33 @@ import {
 import { isAllowedVerificationMime } from '@/lib/state/security-policy'
 import { supabaseAdmin } from '@/lib/supabase'
 
-function extractSafeBucketPath(fileUrl: string, ownerUserId: string): string | null {
-  try {
-    const parsed = new URL(fileUrl)
-    const segments = parsed.pathname.split('/').filter(Boolean)
-    if (segments.length < 3) return null
-    const tail = segments.slice(-3)
-    const [uid, verificationId, leaf] = tail
-    if (uid !== ownerUserId) return null
-    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(verificationId)) return null
-    const leafCheck = validateSafeFileName(leaf)
-    if (!leafCheck.valid) return null
-    return `${uid}/${verificationId}/${leafCheck.fileName}`
-  } catch {
-    return null
+function extractSafeBucketPath(fileUrlOrKey: string, ownerUserId: string): string | null {
+  if (typeof fileUrlOrKey !== 'string' || fileUrlOrKey.trim().length === 0) return null
+  const trimmed = fileUrlOrKey.trim()
+
+  let segments: string[]
+  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+    try {
+      const parsed = new URL(trimmed)
+      segments = parsed.pathname.split('/').filter(Boolean)
+    } catch {
+      return null
+    }
+  } else {
+    // Private storage object key format: <ownerUserId>/<verificationId>/<safeFileName>
+    if (trimmed.includes('..') || trimmed.includes('\\')) return null
+    segments = trimmed.split('/').filter(Boolean)
+    if (segments.length !== 3) return null
   }
+
+  if (segments.length < 3) return null
+  const tail = segments.slice(-3)
+  const [uid, verificationId, leaf] = tail
+  if (uid !== ownerUserId) return null
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(verificationId)) return null
+  const leafCheck = validateSafeFileName(leaf)
+  if (!leafCheck.valid) return null
+  return `${uid}/${verificationId}/${leafCheck.fileName}`
 }
 
 export async function GET(

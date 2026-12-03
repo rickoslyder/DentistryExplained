@@ -6,6 +6,7 @@ import { rateLimiters } from '@/lib/rate-limiter'
 import { z } from 'zod'
 import { serverAnalytics } from '@/lib/analytics-server'
 import { cacheManager, createCacheKey } from '@/lib/cache'
+import { handleBoundaryError, readBoundedJson } from '@/lib/primitives/api-boundary'
 
 // Validation schema for search parameters
 const searchParamsSchema = z.object({
@@ -175,7 +176,7 @@ const clickTrackingHandler = compose(
   const requestId = getRequestId(request)
   
   try {
-    const body = await request.json()
+    const body = await readBoundedJson(request)
     
     // Validate request body
     const params = clickTrackingSchema.parse(body)
@@ -204,10 +205,7 @@ const clickTrackingHandler = compose(
       message: 'Click tracked successfully'
     })
   } catch (error) {
-    if (error instanceof z.ZodError) {
-      return ApiErrors.fromValidationError(error, requestId)
-    }
-    return ApiErrors.internal(error, 'click_tracking', requestId)
+    return handleBoundaryError(error, 'search-click-tracking', requestId)
   }
 })
 

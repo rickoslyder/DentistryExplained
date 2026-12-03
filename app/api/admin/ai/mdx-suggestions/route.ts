@@ -1,8 +1,12 @@
 import { requireAdminAction } from '@/lib/primitives/auth-guard'
+import {
+  handleBoundaryError,
+  readBoundedJson,
+  safeJsonParse,
+} from '@/lib/primitives/api-boundary'
+import { buildConfiguredProxyFetchOptions, safeFetch } from '@/lib/primitives/http-safe'
 import { NextRequest, NextResponse } from 'next/server'
-import { auth } from '@clerk/nextjs/server'
 import { ApiErrors } from '@/lib/api-errors'
-import { createRouteSupabaseClient } from '@/lib/supabase-auth'
 import { z } from 'zod'
 
 const MDXSuggestionsSchema = z.object({
@@ -28,28 +32,11 @@ interface AISuggestion {
 }
 
 export async function POST(request: NextRequest) {
-  const _adminGuard = await requireAdminAction('use_admin_ai')
-  if (!_adminGuard.ok) return _adminGuard.response
+  const guard = await requireAdminAction('use_admin_ai')
+  if (!guard.ok) return guard.response
 
   try {
-    const { userId } = await auth()
-    if (!userId) {
-      return ApiErrors.unauthorized()
-    }
-
-    const supabase = await createRouteSupabaseClient()
-    
-    const { data: profile, error: profileError } = await supabase
-      .from('profiles')
-      .select('role')
-      .eq('clerk_id', userId)
-      .single()
-
-    if (profileError || profile?.role !== 'admin') {
-      return ApiErrors.forbidden('Admin access required')
-    }
-
-    const body = await request.json()
+    const body = await readBoundedJson(request)
     const validatedData = MDXSuggestionsSchema.parse(body)
 
     const { content, cursorPosition, context } = validatedData
@@ -112,32 +99,37 @@ For each suggestion, include:
 
 Return ONLY a JSON object with a "suggestions" array.`
 
-    // Call LiteLLM proxy with Gemini 2.5 Flash Lite
-    const response = await fetch(`${process.env.LITELLM_PROXY_URL}/v1/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${process.env.LITELLM_API_KEY}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: process.env.LITELLM_MODEL || 'gemini/gemini-2.5-flash-lite-preview-06-17',
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt }
-        ],
-        temperature: 0.3,
-        max_tokens: 1500,
-      }),
-    })
+    // Call LiteLLM proxy via SSRF-hardened safeFetch
+    const proxyUrl = process.env.LITELLM_PROXY_URL || ''
+    const response = await safeFetch(
+      `${proxyUrl}/v1/chat/completions`,
+      buildConfiguredProxyFetchOptions(proxyUrl, {
+        method: 'POST',
+        timeoutMs: 30_000,
+        signal: request.signal,
+        headers: {
+          'Authorization': `Bearer ${process.env.LITELLM_API_KEY}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: process.env.LITELLM_MODEL || 'gemini/gemini-2.5-flash-lite-preview-06-17',
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userPrompt }
+          ],
+          temperature: 0.3,
+          max_tokens: 1500,
+        }),
+      })
+    )
 
     if (!response.ok) {
-      const error = await response.text()
-      console.error('LiteLLM error:', error)
+      console.error('LiteLLM error:', response.status)
       return ApiErrors.badRequest('Failed to generate suggestions')
     }
 
-    const data = await response.json()
-    const aiResponseContent = data.choices[0]?.message?.content
+    const data = await response.json() as any
+    const aiResponseContent = data.choices?.[0]?.message?.content
 
     if (!aiResponseContent) {
       return ApiErrors.badRequest('No response from AI')
@@ -149,7 +141,7 @@ Return ONLY a JSON object with a "suggestions" array.`
       // Extract JSON from response (sometimes wrapped in markdown)
       const jsonMatch = aiResponseContent.match(/\{[\s\S]*\}/)
       const jsonContent = jsonMatch ? jsonMatch[0] : aiResponseContent
-      const parsed = JSON.parse(jsonContent)
+      const parsed = safeJsonParse<{ suggestions?: AISuggestion[] }>(jsonContent)
       suggestions = parsed.suggestions || []
     } catch (parseError) {
       console.error('Failed to parse AI response:', parseError)
@@ -178,12 +170,7 @@ Return ONLY a JSON object with a "suggestions" array.`
     })
 
   } catch (error) {
-    if (error instanceof z.ZodError) {
-      return ApiErrors.validation(error)
-    }
-    
-    console.error('MDX suggestions error:', error)
-    return ApiErrors.internal('Failed to generate suggestions')
+    return handleBoundaryError(error, 'admin-ai-mdx-suggestions')
   }
 }
 

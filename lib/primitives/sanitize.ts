@@ -1,6 +1,7 @@
 /**
- * Single-owner sanitization, URL/filename validation, magic-byte sniffing,
- * PostgREST filter escaping, CSV formula neutralization, and safe property lookup primitives.
+ * Single-owner sanitization, URL/filename validation, magic-byte & polyglot sniffing,
+ * CSS allowlist sanitization, PostgREST filter escaping, CSV formula neutralization,
+ * and safe property lookup primitives.
  */
 
 import DOMPurify from 'isomorphic-dompurify'
@@ -77,21 +78,185 @@ const SAFE_URI_REGEXP = /^(?:(?:https?|mailto):|\/(?![/\\])|#)/i
 
 export type HtmlSanitizeProfile = 'article' | 'user' | 'email' | 'strict'
 
-function stripDangerousCssFromHtml(html: string): string {
-  // Neutralize dangerous CSS constructs inside style attributes for email templates
-  return html.replace(/\sstyle=(["'])([\s\S]*?)\1/gi, (_full, quote: string, css: string) => {
-    const lower = css.toLowerCase().replace(/\/\*[\s\S]*?\*\//g, '')
+const ALLOWED_EMAIL_CSS_PROPERTIES = new Set([
+  'color',
+  'background-color',
+  'background',
+  'font',
+  'font-family',
+  'font-size',
+  'font-style',
+  'font-weight',
+  'font-variant',
+  'line-height',
+  'letter-spacing',
+  'word-spacing',
+  'text-align',
+  'text-decoration',
+  'text-indent',
+  'text-transform',
+  'vertical-align',
+  'white-space',
+  'word-break',
+  'word-wrap',
+  'overflow-wrap',
+  'margin',
+  'margin-top',
+  'margin-right',
+  'margin-bottom',
+  'margin-left',
+  'padding',
+  'padding-top',
+  'padding-right',
+  'padding-bottom',
+  'padding-left',
+  'border',
+  'border-top',
+  'border-right',
+  'border-bottom',
+  'border-left',
+  'border-color',
+  'border-style',
+  'border-width',
+  'border-radius',
+  'border-collapse',
+  'border-spacing',
+  'width',
+  'min-width',
+  'max-width',
+  'height',
+  'min-height',
+  'max-height',
+  'display',
+  'table-layout',
+  'list-style',
+  'list-style-type',
+  'opacity',
+  'box-sizing',
+])
+
+const ALLOWED_CSS_FUNCTIONS = new Set(['rgb', 'rgba', 'hsl', 'hsla'])
+
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/
+const CONTROL_CHAR_GLOBAL_RE = /[\u0000-\u001f\u007f]/g
+
+/**
+ * Decodes CSS backslash escapes (\HH[ \t\r\n\f]? and \<char>) and strips CSS comments
+ * so escape-obfuscated attacks (\75rl(...), u\72 l(...), expr\65 ssion(...)) are always detected.
+ */
+export function decodeCssEscapes(rawCss: string): string {
+  const withoutComments = rawCss.replace(/\/\*[\s\S]*?\*\//g, '')
+  return withoutComments
+    .replace(/\\([0-9a-fA-F]{1,6})[ \t\r\n\f]?/g, (_match, hex: string) => {
+      const cp = parseInt(hex, 16)
+      if (!Number.isFinite(cp) || cp === 0 || cp > 0x10ffff) {
+        return '\ufffd'
+      }
+      try {
+        return String.fromCodePoint(cp)
+      } catch {
+        return '\ufffd'
+      }
+    })
+    .replace(/\\([^\r\n\f])/g, '$1')
+}
+
+function isDangerousDecodedCssValue(decodedLower: string): boolean {
+  if (
+    decodedLower.includes('url(') ||
+    /url\s*\(/i.test(decodedLower) ||
+    decodedLower.includes('expression(') ||
+    /expression\s*\(/i.test(decodedLower) ||
+    decodedLower.includes('javascript:') ||
+    decodedLower.includes('vbscript:') ||
+    decodedLower.includes('data:') ||
+    decodedLower.includes('@import') ||
+    decodedLower.includes('behavior:') ||
+    decodedLower.includes('-moz-binding')
+  ) {
+    return true
+  }
+
+  // Only allow safe color functions (rgb/rgba/hsl/hsla); reject all other CSS functions
+  const fnRe = /([a-z_-][a-z0-9_-]*)\s*\(/gi
+  let match: RegExpExecArray | null
+  while ((match = fnRe.exec(decodedLower)) !== null) {
+    if (!ALLOWED_CSS_FUNCTIONS.has(match[1].toLowerCase())) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * Strict declaration allowlist sanitizer for inline email style attributes.
+ * Rejects CSS backslash escapes, comments, unknown properties, and all dangerous CSS functions/URIs.
+ */
+export function sanitizeInlineEmailCss(rawCss: string): string {
+  if (!rawCss || typeof rawCss !== 'string') return ''
+
+  // Decode HTML entities that DOMPurify might have encoded in style attributes (e.g. &#92; or &amp;)
+  const entityDecoded = rawCss
+    .replace(/&#x([0-9a-f]+);?/gi, (_m, hex: string) => {
+      const cp = parseInt(hex, 16)
+      return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : ''
+    })
+    .replace(/&#(\d+);?/g, (_m, dec: string) => {
+      const cp = parseInt(dec, 10)
+      return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : ''
+    })
+
+  const declarations = entityDecoded.split(';')
+  const safeDeclarations: string[] = []
+
+  for (const decl of declarations) {
+    const trimmed = decl.trim()
+    if (!trimmed) continue
+
+    const colonIdx = trimmed.indexOf(':')
+    if (colonIdx <= 0) continue
+
+    const rawProp = trimmed.slice(0, colonIdx).trim()
+    const rawVal = trimmed.slice(colonIdx + 1).trim()
+    if (!rawProp || !rawVal) continue
+
+    // Reject any backslash escape, CSS comment, or control char in raw property or value
     if (
-      lower.includes('expression(') ||
-      lower.includes('javascript:') ||
-      lower.includes('vbscript:') ||
-      lower.includes('@import') ||
-      lower.includes('behavior:') ||
-      /url\s*\(/i.test(lower)
+      rawProp.includes('\\') ||
+      rawVal.includes('\\') ||
+      rawProp.includes('/*') ||
+      rawVal.includes('/*') ||
+      rawVal.includes('*/') ||
+      CONTROL_CHAR_RE.test(rawProp) ||
+      CONTROL_CHAR_RE.test(rawVal) ||
+      /[<>`{}]/.test(rawVal)
     ) {
+      continue
+    }
+
+    const prop = decodeCssEscapes(rawProp).trim().toLowerCase()
+    if (!ALLOWED_EMAIL_CSS_PROPERTIES.has(prop)) {
+      continue
+    }
+
+    const decodedValLower = decodeCssEscapes(rawVal).trim().toLowerCase()
+    if (!decodedValLower || isDangerousDecodedCssValue(decodedValLower)) {
+      continue
+    }
+
+    safeDeclarations.push(`${prop}: ${rawVal}`)
+  }
+
+  return safeDeclarations.join('; ')
+}
+
+function stripDangerousCssFromHtml(html: string): string {
+  return html.replace(/\sstyle=(["'])([\s\S]*?)\1/gi, (_full, quote: string, css: string) => {
+    const safeCss = sanitizeInlineEmailCss(css)
+    if (!safeCss) {
       return ''
     }
-    return ` style=${quote}${css}${quote}`
+    return ` style=${quote}${safeCss}${quote}`
   })
 }
 
@@ -148,10 +313,8 @@ export function sanitizeHtmlSafe(
 }
 
 // ============================================================================
-// URL Validation (Links & Embeds)
+// URL Validation (Links, Images & Embeds)
 // ============================================================================
-
-const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/
 
 /**
  * Validates a hyperlink URL for rendering in <a href> or MDX content.
@@ -193,6 +356,36 @@ export function validateSafeLinkUrl(raw: string | null | undefined): string | nu
 }
 
 /**
+ * Validates an image URL for rendering in <img src> or Next.js <Image src>.
+ * Permits only canonical https:/http: URLs or single-slash relative paths.
+ * Rejects javascript:, data:, vbscript:, mailto:, #anchors, protocol-relative //, and backslashes.
+ */
+export function validateSafeImageUrl(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (trimmed.length === 0 || CONTROL_CHAR_RE.test(trimmed)) return null
+  if (trimmed.startsWith('//') || trimmed.startsWith('\\') || trimmed.startsWith('/\\') || trimmed.startsWith('#')) {
+    return null
+  }
+  if (trimmed.startsWith('/') && !trimmed.includes('\\')) {
+    return trimmed
+  }
+  if (trimmed.includes('\\')) return null
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return null
+    }
+    if (parsed.username || parsed.password) {
+      return null
+    }
+    return parsed.toString()
+  } catch {
+    return null
+  }
+}
+
+/**
  * Validates an iframe embed URL (strictly https: and allowlisted video hosts).
  */
 export function validateSafeEmbedUrl(raw: string | null | undefined): string | null {
@@ -214,7 +407,7 @@ export function validateSafeEmbedUrl(raw: string | null | undefined): string | n
 }
 
 // ============================================================================
-// Media Filename & Magic-Byte Validation
+// Media Filename & Magic-Byte + Polyglot Validation
 // ============================================================================
 
 const SAFE_FILENAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,179}$/
@@ -267,7 +460,7 @@ export function validateSafeFileName(raw: string): SafeFileNameResult {
 export function sanitizeContentDispositionFilename(name: string): string {
   const cleaned = String(name || 'download')
     .replace(/[\r\n"\\\/]/g, '_')
-    .replace(CONTROL_CHAR_RE, '')
+    .replace(CONTROL_CHAR_GLOBAL_RE, '')
     .replace(/[^a-zA-Z0-9._ -]/g, '_')
     .trim()
     .slice(0, 180)
@@ -275,6 +468,52 @@ export function sanitizeContentDispositionFilename(name: string): string {
 }
 
 export type DetectedMagicMime = AllowedMediaMime | 'image/svg+xml' | 'text/html' | null
+
+function bytesToLatin1Sample(bytes: Uint8Array, maxHead = 65536, maxTail = 65536): string {
+  if (bytes.byteLength <= maxHead + maxTail) {
+    return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('latin1')
+  }
+  const head = Buffer.from(bytes.buffer, bytes.byteOffset, maxHead).toString('latin1')
+  const tail = Buffer.from(
+    bytes.buffer,
+    bytes.byteOffset + (bytes.byteLength - maxTail),
+    maxTail
+  ).toString('latin1')
+  return `${head}\n${tail}`
+}
+
+const POLYGLOT_ACTIVE_HTML_RE =
+  /<\s*(?:script|svg|iframe|object|embed|html|body|head|meta|link|style|math|!\s*doctype|\?\s*(?:php|xml))\b|javascript\s*:|vbscript\s*:|\bon(?:error|load|click|mouseover|focus)\s*=/i
+
+const PDF_DANGEROUS_ACTION_RE =
+  /\/(?:javascript|js|openaction|aa|launch|richmedia|xfa|embeddedfile)(?=[\s(<[/\r\n]|$)/i
+
+/**
+ * Detects HTML/SVG/Script/PHP polyglots embedded inside raster image headers/trailers
+ * and active JavaScript/Launch/OpenAction markers inside PDFs (including #XX name hex escapes).
+ */
+export function containsActivePolyglotPayload(
+  bytes: Uint8Array,
+  detectedMime: AllowedMediaMime
+): boolean {
+  const sample = bytesToLatin1Sample(bytes)
+  // Strip NUL padding so UTF-16/null-interleaved `<s\0c\0r\0i\0p\0t>` cannot evade scanning
+  const collapsed = sample.replace(/\u0000+/g, '')
+
+  if (detectedMime === 'application/pdf') {
+    // Decode PDF name #XX hex escapes (e.g. /Java#53cript -> /JavaScript, /J#53 -> /JS)
+    const pdfDecoded = collapsed.replace(/#([0-9a-fA-F]{2})/g, (_m, hex: string) =>
+      String.fromCharCode(parseInt(hex, 16))
+    )
+    if (PDF_DANGEROUS_ACTION_RE.test(pdfDecoded)) {
+      return true
+    }
+    return false
+  }
+
+  // Raster images (JPEG, PNG, GIF, WEBP): reject embedded HTML/SVG/script/PHP polyglots
+  return POLYGLOT_ACTIVE_HTML_RE.test(collapsed)
+}
 
 /**
  * Inspects actual file header bytes (magic bytes) to determine true content type.
@@ -387,7 +626,7 @@ export type MediaUploadValidationResult =
 
 /**
  * Validates uploaded media/verification files against size caps, canonical MIME allowlist,
- * magic-byte verification (rejecting SVG/HTML polyglots), and safe extension derivation.
+ * magic-byte verification, polyglot active-content scanning, and safe extension derivation.
  */
 export function validateMediaUpload(opts: {
   bytes: Uint8Array
@@ -442,6 +681,15 @@ export function validateMediaUpload(opts: {
     }
   }
 
+  // Reject polyglot files containing embedded HTML/SVG/Script or active PDF JavaScript/OpenAction
+  if (containsActivePolyglotPayload(opts.bytes, detected)) {
+    return {
+      valid: false,
+      reason: 'File contains disallowed active content or polyglot payload',
+      status: 400,
+    }
+  }
+
   // If original filename has an extension, verify it is consistent with the verified MIME
   const trimmedName = (opts.originalName || '').trim()
   const lastDot = trimmedName.lastIndexOf('.')
@@ -472,15 +720,14 @@ const SAFE_COLUMN_NAME_RE = /^[a-z_][a-z0-9_]*$/
 
 /**
  * Escapes user input before interpolating into a PostgREST `.or(...)` or `.ilike(...)` filter.
- * Strips PostgREST logical delimiters (comma, parens, quotes, asterisk, semicolon, backslash)
- * and escapes SQL LIKE wildcards (% and _).
+ * Strips ALL control characters (global /g), PostgREST logical delimiters, and escapes SQL LIKE wildcards.
  */
 export function escapePostgrestFilterValue(input: string, maxLength = 100): string {
   if (typeof input !== 'string') return ''
   return input
     .trim()
     .slice(0, maxLength)
-    .replace(CONTROL_CHAR_RE, '')
+    .replace(CONTROL_CHAR_GLOBAL_RE, '')
     .replace(/[,()"'\\*;]/g, '')
     .replace(/%/g, '\\%')
     .replace(/_/g, '\\_')

@@ -113,43 +113,62 @@ export function useChatStream(options: UseChatStreamOptions = {}) {
         const reader = response.body.getReader()
         const decoder = new TextDecoder()
         let accumulatedContent = ''
+        let completedNormally = false
 
-        // Get session ID from headers if available
+        // Get session ID from headers if available (avoid stale React closure for first message save)
         const newSessionId = response.headers.get('X-Session-Id')
+        const activeSessionId = newSessionId || sessionId
         if (newSessionId) {
           setSessionId(newSessionId)
         }
 
         const startTime = Date.now()
-        
-        while (true) {
-          const { done, value } = await reader.read()
-          
-          if (done) break
-          
-          const text = decoder.decode(value, { stream: true })
-          accumulatedContent += text
-          
-          // Update the assistant message content
-          setMessages(prev => 
-            prev.map(msg => 
-              msg.id === assistantMessageId 
-                ? { ...msg, content: accumulatedContent }
-                : msg
+
+        try {
+          while (true) {
+            if (abortControllerRef.current?.signal.aborted) {
+              throw Object.assign(new Error('Stream aborted'), { name: 'AbortError' })
+            }
+            const { done, value } = await reader.read()
+
+            if (done) {
+              completedNormally = true
+              break
+            }
+
+            const text = decoder.decode(value, { stream: true })
+            accumulatedContent += text
+
+            // Update the assistant message content
+            setMessages(prev =>
+              prev.map(msg =>
+                msg.id === assistantMessageId
+                  ? { ...msg, content: accumulatedContent }
+                  : msg
+              )
             )
-          )
+          }
+        } finally {
+          if (!completedNormally) {
+            await reader.cancel().catch(() => {})
+          }
+          try {
+            reader.releaseLock()
+          } catch {
+            // Lock already released
+          }
         }
-        
+
         // Track successful response
         analytics.track('chat_response_received', {
           response_time_ms: Date.now() - startTime,
           response_length: accumulatedContent.length,
-          session_id: sessionId || newSessionId,
+          session_id: activeSessionId,
           streaming: true,
         })
-        
-        // Save the assistant message to the database after streaming completes
-        if (sessionId && accumulatedContent) {
+
+        // Save the assistant message to the database after streaming completes (using activeSessionId!)
+        if (activeSessionId && accumulatedContent) {
           try {
             await fetch('/api/chat/messages', {
               method: 'POST',
@@ -157,7 +176,7 @@ export function useChatStream(options: UseChatStreamOptions = {}) {
                 'Content-Type': 'application/json',
               },
               body: JSON.stringify({
-                sessionId,
+                sessionId: activeSessionId,
                 content: accumulatedContent,
                 role: 'assistant',
               }),

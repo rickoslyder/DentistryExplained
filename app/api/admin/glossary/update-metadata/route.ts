@@ -1,8 +1,7 @@
 import { requireAdminAction } from '@/lib/primitives/auth-guard'
+import { readBoundedJson, handleBoundaryError } from '@/lib/primitives/api-boundary'
 import { NextRequest, NextResponse } from 'next/server'
-import { createServerSupabaseClient } from '@/lib/supabase-auth'
 import { z } from 'zod'
-import { auth } from '@clerk/nextjs/server'
 
 const updateSchema = z.object({
   id: z.string().uuid(),
@@ -23,26 +22,10 @@ export async function PATCH(request: NextRequest) {
   if (!_adminGuard.ok) return _adminGuard.response
 
   try {
-    // Check authentication
-    const { userId } = await auth()
-    if (!userId) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
-
-    // Validate user is admin
-    const supabase = await createServerSupabaseClient()
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('role')
-      .eq('clerk_id', userId)
-      .single()
-
-    if (!profile || profile.role !== 'admin') {
-      return NextResponse.json({ error: 'Admin access required' }, { status: 403 })
-    }
+    const supabase = _adminGuard.supabase
 
     // Parse and validate request
-    const body = await request.json()
+    const body = await readBoundedJson(request)
     const { updates } = requestSchema.parse(body)
 
     // Apply updates
@@ -63,7 +46,7 @@ export async function PATCH(request: NextRequest) {
         .single()
 
       if (error) {
-        errors.push({ id, error: error.message })
+        errors.push({ id, error: 'Failed to update term' })
       } else {
         results.push(data)
       }
@@ -84,18 +67,6 @@ export async function PATCH(request: NextRequest) {
     })
 
   } catch (error) {
-    console.error('Metadata update error:', error)
-    
-    if (error instanceof z.ZodError) {
-      return NextResponse.json({ 
-        error: 'Invalid request', 
-        details: error.errors 
-      }, { status: 400 })
-    }
-
-    return NextResponse.json({ 
-      error: 'Failed to update metadata',
-      message: error instanceof Error ? error.message : 'Unknown error'
-    }, { status: 500 })
+    return handleBoundaryError(error, 'admin-glossary-update-metadata')
   }
 }

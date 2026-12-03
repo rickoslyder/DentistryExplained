@@ -1,5 +1,5 @@
 import { requireAdminAction } from '@/lib/primitives/auth-guard'
-import { handleCorsPreflight } from '@/lib/primitives/api-boundary'
+import { handleCorsPreflight, readBoundedJson, handleBoundaryError } from '@/lib/primitives/api-boundary'
 import { NextRequest, NextResponse } from 'next/server'
 import { createServerSupabaseClient } from '@/lib/supabase-auth'
 import { ApiErrors, getRequestId } from '@/lib/api-errors'
@@ -104,7 +104,7 @@ const updateTemplateHandler = compose(
       return ApiErrors.forbidden('Admin access required', requestId)
     }
     
-    const body = await request.json()
+    const body = await readBoundedJson(request)
     const validatedData = updateTemplateSchema.parse(body)
     
     // Remove change_notes from update data (used for version history)
@@ -140,10 +140,7 @@ const updateTemplateHandler = compose(
     
     return NextResponse.json({ template: data })
   } catch (error) {
-    if (error instanceof z.ZodError) {
-      return ApiErrors.validation(error, 'update_template', requestId)
-    }
-    return ApiErrors.internal(error, 'update_template', requestId)
+    return handleBoundaryError(error, 'update_template', requestId)
   }
 })
 

@@ -1,39 +1,25 @@
 import { requireAdminAction } from '@/lib/primitives/auth-guard'
-import { handleCorsPreflight } from '@/lib/primitives/api-boundary'
+import { handleBoundaryError, handleCorsPreflight } from '@/lib/primitives/api-boundary'
+import { buildConfiguredProxyFetchOptions, safeFetch } from '@/lib/primitives/http-safe'
 import { NextRequest, NextResponse } from 'next/server'
-import { auth } from '@clerk/nextjs/server'
-import { createServerSupabaseClient } from '@/lib/supabase-auth'
 
-export async function GET() {
-  const _adminGuard = await requireAdminAction('use_admin_ai')
-  if (!_adminGuard.ok) return _adminGuard.response
+export async function GET(request: NextRequest) {
+  const guard = await requireAdminAction('use_admin_ai')
+  if (!guard.ok) return guard.response
 
   try {
-    const { userId } = await auth()
-    
-    if (!userId) {
-      return new NextResponse('Unauthorized', { status: 401 })
-    }
-    
-    // Check if user is admin
-    const supabase = await createServerSupabaseClient()
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('role')
-      .eq('clerk_id', userId)
-      .single()
-    
-    if (!profile || profile.role !== 'admin') {
-      return new NextResponse('Forbidden', { status: 403 })
-    }
-    
-    // Fetch models from LiteLLM proxy
-    const response = await fetch(`${process.env.LITELLM_PROXY_URL}/v1/models`, {
-      headers: {
-        'Authorization': `Bearer ${process.env.LITELLM_API_KEY}`,
-        'Content-Type': 'application/json',
-      },
-    })
+    const proxyUrl = process.env.LITELLM_PROXY_URL || ''
+    // Fetch models from LiteLLM proxy via SSRF-hardened safeFetch
+    const response = await safeFetch(
+      `${proxyUrl}/v1/models`,
+      buildConfiguredProxyFetchOptions(proxyUrl, {
+        signal: request.signal,
+        headers: {
+          'Authorization': `Bearer ${process.env.LITELLM_API_KEY}`,
+          'Content-Type': 'application/json',
+        },
+      })
+    )
     
     if (!response.ok) {
       throw new Error(`Failed to fetch models: ${response.statusText}`)
@@ -69,11 +55,7 @@ export async function GET() {
       total: uniqueModels.length,
     })
   } catch (error) {
-    console.error('Error fetching models:', error)
-    return new NextResponse(
-      JSON.stringify({ error: 'Failed to fetch models' }),
-      { status: 500, headers: { 'Content-Type': 'application/json' } }
-    )
+    return handleBoundaryError(error, 'admin-ai-models')
   }
 }
 

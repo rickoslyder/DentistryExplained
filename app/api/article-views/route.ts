@@ -1,13 +1,29 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { auth } from '@clerk/nextjs/server'
 import { createRouteSupabaseClient, getCurrentUserProfile } from '@/lib/supabase-auth'
+import {
+  ClientClosedRequestError,
+  InvalidJsonBodyError,
+  PayloadTooLargeError,
+  handleBoundaryError,
+  readBoundedJson,
+} from '@/lib/primitives/api-boundary'
+import { extractClientKey } from '@/lib/rate-limiter'
 
 export async function POST(request: NextRequest) {
   try {
     const { userId } = await auth()
     
-    // Get slug from request body or query params
-    const body = await request.json().catch(() => ({}))
+    // Get slug from bounded request body or query params
+    let body: Record<string, any> = {}
+    try {
+      body = await readBoundedJson<Record<string, any>>(request)
+    } catch (err) {
+      if (err instanceof PayloadTooLargeError || err instanceof ClientClosedRequestError) {
+        return handleBoundaryError(err, 'article-views-post')
+      }
+      if (!(err instanceof InvalidJsonBodyError)) throw err
+    }
     const slug = body.slug || request.nextUrl.searchParams.get('slug')
     
     if (!slug) {
@@ -23,8 +39,7 @@ export async function POST(request: NextRequest) {
 
     // Get user agent and IP for analytics
     const userAgent = request.headers.get('user-agent') || undefined
-    const forwarded = request.headers.get('x-forwarded-for')
-    const ip = forwarded ? forwarded.split(',')[0] : request.headers.get('x-real-ip') || undefined
+    const ip = extractClientKey(request)
 
     // Get session ID from request body or headers
     const sessionId = body.sessionId || request.headers.get('x-session-id')

@@ -1,8 +1,12 @@
 import { requireAdminAction } from '@/lib/primitives/auth-guard'
+import {
+  handleBoundaryError,
+  handleCorsPreflight,
+  readBoundedJson,
+} from '@/lib/primitives/api-boundary'
+import { buildConfiguredProxyFetchOptions, safeFetch } from '@/lib/primitives/http-safe'
 import { NextRequest, NextResponse } from 'next/server'
-import { createServerSupabaseClient } from '@/lib/supabase-auth'
 import { z } from 'zod'
-import { auth } from '@clerk/nextjs/server'
 import { liteLLMConfig, isLiteLLMConfigured } from '@/lib/config/litellm'
 
 const requestSchema = z.object({
@@ -14,30 +18,12 @@ const requestSchema = z.object({
 })
 
 export async function POST(request: NextRequest) {
-  const _adminGuard = await requireAdminAction('manage_glossary')
-  if (!_adminGuard.ok) return _adminGuard.response
+  const guard = await requireAdminAction('manage_glossary')
+  if (!guard.ok) return guard.response
 
   try {
-    // Check authentication
-    const { userId } = await auth()
-    if (!userId) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
-
-    // Validate user is admin
-    const supabase = await createServerSupabaseClient()
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('role')
-      .eq('clerk_id', userId)
-      .single()
-
-    if (!profile || profile.role !== 'admin') {
-      return NextResponse.json({ error: 'Admin access required' }, { status: 403 })
-    }
-
-    // Parse and validate request
-    const body = await request.json()
+    // Parse and validate bounded request body
+    const body = await readBoundedJson(request)
     const { term, definition, difficulty, previousExample, feedback } = requestSchema.parse(body)
 
     // Check if LiteLLM is configured
@@ -77,10 +63,13 @@ Please generate a new example that addresses the feedback while maintaining all 
 
     prompt += '\n\nExample sentence:'
 
-    try {
-      // Call LiteLLM proxy
-      const response = await fetch(`${liteLLMConfig.proxyUrl}/chat/completions`, {
+    // Call LiteLLM proxy via SSRF-hardened safeFetch
+    const response = await safeFetch(
+      `${liteLLMConfig.proxyUrl}/chat/completions`,
+      buildConfiguredProxyFetchOptions(liteLLMConfig.proxyUrl, {
         method: 'POST',
+        timeoutMs: 30_000,
+        signal: request.signal,
         headers: {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${liteLLMConfig.apiKey}`,
@@ -100,46 +89,30 @@ Please generate a new example that addresses the feedback while maintaining all 
           temperature: 0.7,
           max_tokens: 150,
           stream: false
-        })
+        }),
       })
+    )
 
-      if (!response.ok) {
-        const error = await response.text()
-        throw new Error(`LiteLLM API error: ${error}`)
-      }
-
-      const data = await response.json()
-      const example = data.choices[0]?.message?.content?.trim() || ''
-      
-      // Clean up the response (remove quotes if present)
-      const cleanExample = example.replace(/^["']|["']$/g, '').trim()
-      
-      return NextResponse.json({ 
-        example: cleanExample,
-        term,
-      })
-      
-    } catch (error) {
-      console.error('AI generation error:', error)
-      return NextResponse.json({ 
-        error: 'Failed to generate example',
-        message: error instanceof Error ? error.message : 'Unknown error'
-      }, { status: 500 })
+    if (!response.ok) {
+      console.error('LiteLLM API error:', response.status)
+      return NextResponse.json({ error: 'Failed to generate example' }, { status: 502 })
     }
 
-  } catch (error) {
-    console.error('Example generation error:', error)
+    const data = await response.json() as any
+    const example = data.choices?.[0]?.message?.content?.trim() || ''
     
-    if (error instanceof z.ZodError) {
-      return NextResponse.json({ 
-        error: 'Invalid request', 
-        details: error.errors 
-      }, { status: 400 })
-    }
-
+    // Clean up the response (remove quotes if present)
+    const cleanExample = example.replace(/^["']|["']$/g, '').trim()
+    
     return NextResponse.json({ 
-      error: 'Failed to generate example',
-      message: error instanceof Error ? error.message : 'Unknown error'
-    }, { status: 500 })
+      example: cleanExample,
+      term,
+    })
+  } catch (error) {
+    return handleBoundaryError(error, 'admin-glossary-generate-example')
   }
+}
+
+export async function OPTIONS(request: NextRequest) {
+  return handleCorsPreflight(request, ['POST', 'OPTIONS'])
 }

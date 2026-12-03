@@ -6,7 +6,8 @@ import {
   handleCorsPreflight,
   readBoundedJson,
 } from '@/lib/primitives/api-boundary'
-import { sanitizeHtmlSafe, escapeHtmlText } from '@/lib/primitives/sanitize'
+import { escapeHtmlText } from '@/lib/primitives/sanitize'
+import { sanitizeMdxArticleContent } from '@/lib/primitives/mdx-safe'
 import {
   ARTICLE_STATUSES,
   canTransitionArticleStatus,
@@ -72,7 +73,7 @@ export async function PUT(
       ...validatedData,
       title: escapeHtmlText(validatedData.title),
       slug: validatedData.slug,
-      content: sanitizeHtmlSafe(validatedData.content, 'article'),
+      content: sanitizeMdxArticleContent(validatedData.content),
       excerpt: validatedData.excerpt ? escapeHtmlText(validatedData.excerpt) : undefined,
       tags: validatedData.tags?.map((tag) => escapeHtmlText(tag)) || [],
       meta_title: validatedData.meta_title ? escapeHtmlText(validatedData.meta_title) : undefined,
@@ -104,7 +105,13 @@ export async function PUT(
       return NextResponse.json({ error: 'Article not found' }, { status: 404 })
     }
 
-    const currentStatus = normalizeArticleStatus(originalArticle.status) ?? 'draft'
+    const currentStatus = normalizeArticleStatus(originalArticle.status)
+    if (!currentStatus) {
+      return NextResponse.json(
+        { error: 'Article has an unrecognized status; update refused' },
+        { status: 409 }
+      )
+    }
     if (!canTransitionArticleStatus(currentStatus, sanitizedData.status)) {
       return NextResponse.json(
         {
@@ -129,6 +136,7 @@ export async function PUT(
         ? originalArticle.published_at || new Date().toISOString()
         : originalArticle.published_at
 
+    // Atomic CAS on status prevents concurrent draft->published + draft->draft race from reverting published->draft
     const { data: article, error } = await guard.supabase
       .from('articles')
       .update({
@@ -137,12 +145,19 @@ export async function PUT(
         published_at: publishedAt,
       })
       .eq('id', id)
+      .eq('status', originalArticle.status)
       .select()
-      .single()
+      .maybeSingle()
 
     if (error) {
       console.error('Update error:', error.message)
       return NextResponse.json({ error: 'Failed to update article' }, { status: 500 })
+    }
+    if (!article) {
+      return NextResponse.json(
+        { error: 'Article status changed concurrently; reload and retry' },
+        { status: 409 }
+      )
     }
 
     await logActivity({

@@ -9,6 +9,8 @@ import { z } from 'zod'
 import { currentUser } from '@clerk/nextjs/server'
 import { serverAnalytics } from '@/lib/analytics-server'
 import { getSettings } from '@/lib/settings'
+import { handleBoundaryError, readBoundedJson } from '@/lib/primitives/api-boundary'
+import { SECURITY_LIMITS } from '@/lib/state/security-policy'
 
 // Schema for chat message
 const chatMessageSchema = z.object({
@@ -64,7 +66,7 @@ const chatHandler = compose(
       )
     }
     
-    const body = await request.json()
+    const body = await readBoundedJson(request, SECURITY_LIMITS.chatMessageBytes)
     
     // Validate request body
     const params = chatMessageSchema.parse(body)
@@ -287,10 +289,7 @@ const chatHandler = compose(
       return ApiErrors.fromExternalError('LiteLLM', error, requestId)
     }
   } catch (error) {
-    if (error instanceof z.ZodError) {
-      return ApiErrors.fromValidationError(error, requestId)
-    }
-    return ApiErrors.internal(error, 'chat', requestId)
+    return handleBoundaryError(error, 'chat', requestId)
   }
   })
 })

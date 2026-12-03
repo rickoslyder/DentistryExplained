@@ -1,7 +1,6 @@
 import { requireAdminAction } from '@/lib/primitives/auth-guard'
+import { readBoundedJson, handleBoundaryError } from '@/lib/primitives/api-boundary'
 import { NextRequest, NextResponse } from 'next/server'
-import { auth } from '@clerk/nextjs/server'
-import { createServerSupabaseClient } from '@/lib/supabase-auth'
 
 export async function GET(
   request: NextRequest,
@@ -12,27 +11,11 @@ export async function GET(
   if (!_adminGuard.ok) return _adminGuard.response
 
   try {
-    const authResult = await auth()
-    if (!authResult || authResult.sessionClaims?.role !== 'admin') {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
-
-    const supabase = await createServerSupabaseClient()
+    const supabase = _adminGuard.supabase
     const { searchParams } = new URL(request.url)
     const revisionId = searchParams.get('revision_id')
     const lineNumber = searchParams.get('line_number')
     const summary = searchParams.get('summary') === 'true'
-
-    // Get user profile
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('id')
-      .eq('clerk_id', authResult.userId)
-      .single()
-
-    if (!profile) {
-      return NextResponse.json({ error: 'Profile not found' }, { status: 404 })
-    }
 
     // Build query
     let query: any = supabase
@@ -89,8 +72,7 @@ export async function GET(
 
     return NextResponse.json(comments || [])
   } catch (error) {
-    console.error('Error in comments GET:', error)
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+    return handleBoundaryError(error, 'admin-article-comments-get')
   }
 }
 
@@ -103,31 +85,22 @@ export async function POST(
   if (!_adminGuard.ok) return _adminGuard.response
 
   try {
-    const authResult = await auth()
-    if (!authResult || authResult.sessionClaims?.role !== 'admin') {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
-
-    const supabase = await createServerSupabaseClient()
-    const body = await request.json()
-
-    // Get user profile
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('id')
-      .eq('clerk_id', authResult.userId)
-      .single()
-
-    if (!profile) {
-      return NextResponse.json({ error: 'Profile not found' }, { status: 404 })
-    }
+    const supabase = _adminGuard.supabase
+    const body = await readBoundedJson<{
+      content?: string
+      revision_id?: string | null
+      line_number?: number | null
+      selection_start?: number | null
+      selection_end?: number | null
+      parent_comment_id?: string | null
+    }>(request)
 
     // Create comment
     const { data: comment, error } = await supabase
       .from('article_comments')
       .insert({
         article_id: params.id,
-        author_id: profile.id,
+        author_id: _adminGuard.profileId,
         content: body.content,
         revision_id: body.revision_id || null,
         line_number: body.line_number || null,
@@ -153,7 +126,6 @@ export async function POST(
 
     return NextResponse.json(comment)
   } catch (error) {
-    console.error('Error in comments POST:', error)
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+    return handleBoundaryError(error, 'admin-article-comments-post')
   }
 }

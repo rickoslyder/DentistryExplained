@@ -111,8 +111,9 @@ export class ToxicityDetector {
       throw new Error('OpenAI API key not configured')
     }
 
-    const response = await fetch('https://api.openai.com/v1/moderations', {
+    const response = await safeFetch('https://api.openai.com/v1/moderations', {
       method: 'POST',
+      allowedHosts: ['api.openai.com'],
       headers: {
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${apiKey}`
@@ -200,10 +201,11 @@ export class ToxicityDetector {
       throw new Error('Perspective API key not configured')
     }
 
-    const response = await fetch(
-      `https://commentanalyzer.googleapis.com/v1alpha1/comments:analyze?key=${apiKey}`,
+    const response = await safeFetch(
+      `https://commentanalyzer.googleapis.com/v1alpha1/comments:analyze?key=${encodeURIComponent(apiKey)}`,
       {
         method: 'POST',
+        allowedHosts: ['commentanalyzer.googleapis.com'],
         headers: {
           'Content-Type': 'application/json'
         },

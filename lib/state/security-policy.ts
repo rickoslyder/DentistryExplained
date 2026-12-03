@@ -103,6 +103,8 @@ export const SECURITY_LIMITS = {
   maxUniqueClientsTracked: 50_000,
   maxRedirects: 3,
   defaultFetchTimeoutMs: 10_000,
+  maxOutboundResponseBytes: 10 * 1024 * 1024, // 10 MiB
+  maxMultipartParts: 100,
   maxFileNameLength: 180,
 } as const
 

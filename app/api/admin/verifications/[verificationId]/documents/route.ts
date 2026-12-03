@@ -23,7 +23,13 @@ export async function GET(
       return NextResponse.json({ error: 'Failed to fetch documents' }, { status: 500 })
     }
 
-    return NextResponse.json({ documents: documents || [] })
+    // Never expose raw public storage URLs; return authenticated download endpoints
+    const sanitizedDocs = (documents || []).map((doc) => ({
+      ...doc,
+      file_url: `/api/professional/verification/document/${doc.id}`,
+    }))
+
+    return NextResponse.json({ documents: sanitizedDocs })
   } catch (error) {
     return handleBoundaryError(error, 'admin-verification-documents')
   }

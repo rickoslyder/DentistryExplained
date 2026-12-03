@@ -8,7 +8,7 @@ import {
   readBoundedJson,
   safeJsonParse,
 } from '@/lib/primitives/api-boundary'
-import { safeFetch } from '@/lib/primitives/http-safe'
+import { buildConfiguredProxyFetchOptions, safeFetch } from '@/lib/primitives/http-safe'
 
 const metadataSuggestionSchema = z.object({
   term_id: z.string(),
@@ -143,13 +143,7 @@ export async function POST(request: NextRequest) {
           }
 
           const allSuggestions = []
-          const allowedProxyHost = (() => {
-            try {
-              return [new URL(liteLLMConfig.proxyUrl).hostname]
-            } catch {
-              return []
-            }
-          })()
+          const proxyFetchBase = buildConfiguredProxyFetchOptions(liteLLMConfig.proxyUrl)
 
           for (let batchIndex = 0; batchIndex < batches.length; batchIndex++) {
             if (request.signal.aborted) break
@@ -171,9 +165,8 @@ export async function POST(request: NextRequest) {
 
             try {
               const response = await safeFetch(`${liteLLMConfig.proxyUrl}/chat/completions`, {
+                ...proxyFetchBase,
                 method: 'POST',
-                allowedHosts: allowedProxyHost,
-                allowConfiguredPrivateHost: true,
                 timeoutMs: 30_000,
                 signal: request.signal,
                 headers: {

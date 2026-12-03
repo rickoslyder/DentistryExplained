@@ -7,8 +7,8 @@ import { handleBoundaryError, handleCorsPreflight, readBoundedJson } from '@/lib
 import {
   buildSafePostgrestIlikeOr,
   escapeHtmlText,
-  sanitizeHtmlSafe,
 } from '@/lib/primitives/sanitize'
+import { sanitizeMdxArticleContent } from '@/lib/primitives/mdx-safe'
 import { ARTICLE_STATUSES } from '@/lib/state/workflows'
 
 const articleSchema = z.object({
@@ -50,7 +50,7 @@ const createArticleHandler = compose(
       ...validatedData,
       title: escapeHtmlText(validatedData.title),
       slug: validatedData.slug,
-      content: sanitizeHtmlSafe(validatedData.content, 'article'),
+      content: sanitizeMdxArticleContent(validatedData.content),
       excerpt: validatedData.excerpt ? escapeHtmlText(validatedData.excerpt) : undefined,
       tags: validatedData.tags?.map((tag) => escapeHtmlText(tag)) || [],
       meta_title: validatedData.meta_title ? escapeHtmlText(validatedData.meta_title) : undefined,

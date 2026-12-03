@@ -19,11 +19,19 @@ interface AutosaveData {
   metadata?: Record<string, unknown>
 }
 
+export interface AutosaveConflict {
+  serverVersion: number
+  status?: string
+  message: string
+}
+
 interface UseAutosaveOptions {
   enabled?: boolean
   delay?: number
   onSave?: (draftId: string) => void
   onError?: (error: Error) => void
+  onConflict?: (conflict: AutosaveConflict) => void
+  onReloadDraft?: (draft: Record<string, unknown>) => void
 }
 
 export function useAutosave(
@@ -35,15 +43,19 @@ export function useAutosave(
     delay = 3000,
     onSave,
     onError,
+    onConflict,
+    onReloadDraft,
   } = options
 
   const [isSaving, setIsSaving] = useState(false)
   const [lastSaved, setLastSaved] = useState<Date | null>(null)
   const [draftId, setDraftId] = useState<string | null>(null)
   const [draftVersion, setDraftVersion] = useState<number>(0)
+  const [conflict, setConflict] = useState<AutosaveConflict | null>(null)
 
   const lastSavedDataRef = useRef<string>('')
   const draftVersionRef = useRef<number>(0)
+  const hasConflictRef = useRef<boolean>(false)
   const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const abortControllerRef = useRef<AbortController | null>(null)
   const requestSeqRef = useRef<number>(0)
@@ -64,7 +76,42 @@ export function useAutosave(
     }
   }, [])
 
+  const reloadLatestDraft = useCallback(async () => {
+    if (!data.articleId) return null
+    try {
+      const response = await fetch(
+        `/api/admin/articles/autosave?articleId=${encodeURIComponent(data.articleId)}`
+      )
+      if (!response.ok || !mountedRef.current) return null
+      const { draft } = await response.json()
+      if (draft && mountedRef.current) {
+        setDraftId(draft.id)
+        if (typeof draft.draft_version === 'number') {
+          draftVersionRef.current = draft.draft_version
+          setDraftVersion(draft.draft_version)
+        }
+        if (draft.updated_at) {
+          setLastSaved(new Date(draft.updated_at))
+        }
+        hasConflictRef.current = false
+        setConflict(null)
+        if (onReloadDraft) {
+          onReloadDraft(draft)
+        }
+      }
+      return draft ?? null
+    } catch (error) {
+      console.error('Failed to reload latest draft:', error)
+      return null
+    }
+  }, [data.articleId, onReloadDraft])
+
   const save = useCallback(async (dataToSave: AutosaveData) => {
+    // Pause autosaving while an unresolved version conflict exists (prevents stale overwrites)
+    if (hasConflictRef.current) {
+      return
+    }
+
     const dataString = JSON.stringify(dataToSave)
     if (dataString === lastSavedDataRef.current) {
       return
@@ -102,9 +149,28 @@ export function useAutosave(
 
       if (!response.ok) {
         const errPayload = await response.json().catch(() => ({}))
-        if (response.status === 409 && typeof errPayload.currentVersion === 'number') {
-          draftVersionRef.current = errPayload.currentVersion
-          setDraftVersion(errPayload.currentVersion)
+        if (response.status === 409) {
+          // NEVER silently bump draftVersionRef on 409; pause autosave and require explicit reload/merge
+          const conflictInfo: AutosaveConflict = {
+            serverVersion:
+              typeof errPayload.currentVersion === 'number'
+                ? errPayload.currentVersion
+                : draftVersionRef.current,
+            status: typeof errPayload.status === 'string' ? errPayload.status : undefined,
+            message:
+              errPayload.error ||
+              'A newer version exists on the server. Reload the latest draft before saving.',
+          }
+          hasConflictRef.current = true
+          setConflict(conflictInfo)
+          if (onConflict) {
+            onConflict(conflictInfo)
+          }
+          toast.error(conflictInfo.message, {
+            duration: 6000,
+            position: 'bottom-right',
+          })
+          return
         }
         throw new Error(errPayload.error || 'Failed to autosave')
       }
@@ -152,9 +218,13 @@ export function useAutosave(
         setIsSaving(false)
       }
     }
-  }, [onSave, onError])
+  }, [onSave, onError, onConflict])
 
   const saveNow = useCallback(() => {
+    if (hasConflictRef.current) {
+      toast.error('Resolve the version conflict by reloading the latest draft before saving.')
+      return
+    }
     if (saveTimeoutRef.current) {
       clearTimeout(saveTimeoutRef.current)
     }
@@ -162,7 +232,7 @@ export function useAutosave(
   }, [data, save])
 
   useEffect(() => {
-    if (!enabled || !debouncedData.content) {
+    if (!enabled || !debouncedData.content || hasConflictRef.current) {
       return
     }
 
@@ -218,6 +288,8 @@ export function useAutosave(
     lastSaved,
     draftId,
     draftVersion,
+    conflict,
+    reloadLatestDraft,
     saveNow,
   }
 }

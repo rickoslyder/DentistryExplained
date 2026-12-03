@@ -8,8 +8,13 @@ import {
   readBoundedFormData,
   safeJsonParse,
 } from '@/lib/primitives/api-boundary'
-import { escapeHtmlText, sanitizeHtmlSafe } from '@/lib/primitives/sanitize'
-import { ARTICLE_STATUSES } from '@/lib/state/workflows'
+import { escapeHtmlText } from '@/lib/primitives/sanitize'
+import { sanitizeMdxArticleContent } from '@/lib/primitives/mdx-safe'
+import {
+  ARTICLE_STATUSES,
+  canTransitionArticleStatus,
+  normalizeArticleStatus,
+} from '@/lib/state/workflows'
 import { SECURITY_LIMITS } from '@/lib/state/security-policy'
 
 const articleImportSchema = z.object({
@@ -175,7 +180,7 @@ export async function POST(request: NextRequest) {
           ...validatedArticle,
           slug: targetSlug,
           title: escapeHtmlText(validatedArticle.title),
-          content: sanitizeHtmlSafe(validatedArticle.content, 'article'),
+          content: sanitizeMdxArticleContent(validatedArticle.content),
           excerpt: validatedArticle.excerpt ? escapeHtmlText(validatedArticle.excerpt) : null,
           tags: validatedArticle.tags.map((t) => escapeHtmlText(t)),
           meta_title: validatedArticle.meta_title ? escapeHtmlText(validatedArticle.meta_title) : null,
@@ -190,14 +195,56 @@ export async function POST(request: NextRequest) {
         let actionTaken = 'created'
 
         if (duplicateAction === 'update' && isExisting) {
-          const { data, error } = await guard.supabase
+          const { data: existingArticle } = await guard.supabase
             .from('articles')
-            .update(articleData)
+            .select('id, status, published_at')
             .eq('slug', targetSlug)
-            .select()
             .single()
 
+          if (!existingArticle) {
+            results.errors.push({
+              index,
+              title: validatedArticle.title,
+              error: 'Existing article not found for update',
+            })
+            continue
+          }
+
+          const currentStatus = normalizeArticleStatus(existingArticle.status)
+          if (!currentStatus || !canTransitionArticleStatus(currentStatus, validatedArticle.status)) {
+            results.errors.push({
+              index,
+              title: validatedArticle.title,
+              error: `Illegal article status transition from '${currentStatus ?? 'unknown'}' to '${validatedArticle.status}'`,
+            })
+            continue
+          }
+
+          const preservedPublishedAt =
+            validatedArticle.status === 'published'
+              ? existingArticle.published_at || new Date().toISOString()
+              : existingArticle.published_at
+
+          const { data, error } = await guard.supabase
+            .from('articles')
+            .update({
+              ...articleData,
+              published_at: preservedPublishedAt,
+            })
+            .eq('id', existingArticle.id)
+            .eq('status', existingArticle.status)
+            .select()
+            .maybeSingle()
+
           if (error) throw error
+          if (!data) {
+            results.errors.push({
+              index,
+              title: validatedArticle.title,
+              error: 'Article status changed concurrently during import',
+            })
+            continue
+          }
           result = data
           actionTaken = 'updated'
         } else {

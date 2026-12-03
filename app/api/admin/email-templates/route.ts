@@ -1,5 +1,5 @@
 import { requireAdminAction } from '@/lib/primitives/auth-guard'
-import { handleCorsPreflight } from '@/lib/primitives/api-boundary'
+import { handleCorsPreflight, readBoundedJson, handleBoundaryError } from '@/lib/primitives/api-boundary'
 import { NextRequest, NextResponse } from 'next/server'
 import { createServerSupabaseClient } from '@/lib/supabase-auth'
 import { ApiErrors, getRequestId } from '@/lib/api-errors'
@@ -91,7 +91,7 @@ const createTemplateHandler = withAuth(async (request: NextRequest, context) => 
       return ApiErrors.forbidden('Admin access required', requestId)
     }
     
-    const body = await request.json()
+    const body = await readBoundedJson(request)
     const validatedData = emailTemplateSchema.parse(body)
     
     const { data, error } = await supabase
@@ -110,10 +110,7 @@ const createTemplateHandler = withAuth(async (request: NextRequest, context) => 
     
     return NextResponse.json({ template: data }, { status: 201 })
   } catch (error) {
-    if (error instanceof z.ZodError) {
-      return ApiErrors.validation(error, 'create_template', requestId)
-    }
-    return ApiErrors.internal(error, 'create_template', requestId)
+    return handleBoundaryError(error, 'create_template', requestId)
   }
 }, { requireRole: 'admin' })
 

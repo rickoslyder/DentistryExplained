@@ -1,5 +1,5 @@
 import { requireAdminAction } from '@/lib/primitives/auth-guard'
-import { handleCorsPreflight } from '@/lib/primitives/api-boundary'
+import { handleCorsPreflight, readBoundedJson, handleBoundaryError } from '@/lib/primitives/api-boundary'
 import { NextRequest, NextResponse } from 'next/server'
 import { createServerSupabaseClient } from '@/lib/supabase-auth'
 import { ApiErrors, getRequestId } from '@/lib/api-errors'
@@ -72,7 +72,7 @@ const putHandler = withAuth(async (request: NextRequest, context) => {
   const requestId = getRequestId(request)
   
   try {
-    const body = await request.json()
+    const body = await readBoundedJson(request)
     const validatedData = layoutUpdateSchema.parse(body)
     
     const supabase = context.supabase!
@@ -149,10 +149,7 @@ const putHandler = withAuth(async (request: NextRequest, context) => {
       message: 'Dashboard layout updated successfully' 
     })
   } catch (error) {
-    if (error instanceof z.ZodError) {
-      return ApiErrors.fromValidationError(error, requestId)
-    }
-    return ApiErrors.internal(error, 'update_dashboard_layout', requestId)
+    return handleBoundaryError(error, 'update_dashboard_layout', requestId)
   }
 }, { requireRole: 'admin' })
 
@@ -164,7 +161,7 @@ const postHandler = withAuth(async (request: NextRequest, context) => {
   const requestId = getRequestId(request)
   
   try {
-    const body = await request.json()
+    const body = await readBoundedJson(request)
     const validatedData = layoutUpdateSchema.parse(body)
     
     const supabase = context.supabase!
@@ -206,10 +203,7 @@ const postHandler = withAuth(async (request: NextRequest, context) => {
       message: 'Dashboard layout created successfully' 
     })
   } catch (error) {
-    if (error instanceof z.ZodError) {
-      return ApiErrors.fromValidationError(error, requestId)
-    }
-    return ApiErrors.internal(error, 'create_dashboard_layout', requestId)
+    return handleBoundaryError(error, 'create_dashboard_layout', requestId)
   }
 }, { requireRole: 'admin' })
 

@@ -1,10 +1,8 @@
 import { requireAdminAction } from '@/lib/primitives/auth-guard'
-import { handleCorsPreflight } from '@/lib/primitives/api-boundary'
+import { handleCorsPreflight, readBoundedJson, handleBoundaryError } from '@/lib/primitives/api-boundary'
 import { NextRequest, NextResponse } from 'next/server'
-import { auth } from '@clerk/nextjs/server'
-import { createServerSupabaseClient } from '@/lib/supabase-auth'
 import { z } from 'zod'
-import { logActivity, formatResourceName, ActivityMetadata } from '@/lib/activity-logger'
+import { logActivity, formatResourceName } from '@/lib/activity-logger'
 
 // Schema for category updates
 const updateCategorySchema = z.object({
@@ -23,26 +21,10 @@ export async function PUT(
   if (!_adminGuard.ok) return _adminGuard.response
 
   try {
-    const { userId } = await auth()
-    if (!userId) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
-
-    const supabase = await createServerSupabaseClient()
-    
-    // Check admin access
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('role, id')
-      .eq('clerk_id', userId)
-      .single()
-    
-    if (!profile || !['admin', 'editor'].includes(profile.role || '')) {
-      return NextResponse.json({ error: 'Access denied' }, { status: 403 })
-    }
+    const supabase = _adminGuard.supabase
 
     // Parse and validate request body
-    const body = await request.json()
+    const body = await readBoundedJson(request)
     const validatedData = updateCategorySchema.parse(body)
 
     // Check if slug is unique (excluding current category)
@@ -82,7 +64,7 @@ export async function PUT(
 
     // Log the update
     await logActivity({
-      userId: profile.id,
+      userId: _adminGuard.profileId,
       action: 'update',
       resourceType: 'category',
       resourceId: category.id,
@@ -101,18 +83,7 @@ export async function PUT(
 
     return NextResponse.json({ category })
   } catch (error) {
-    if (error instanceof z.ZodError) {
-      return NextResponse.json(
-        { error: 'Validation error', details: error.errors },
-        { status: 400 }
-      )
-    }
-    
-    console.error('Update category error:', error)
-    return NextResponse.json(
-      { error: 'Internal server error' },
-      { status: 500 }
-    )
+    return handleBoundaryError(error, 'admin-categories-put')
   }
 }
 
@@ -126,21 +97,9 @@ export async function DELETE(
   if (!_adminGuard.ok) return _adminGuard.response
 
   try {
-    const { userId } = await auth()
-    if (!userId) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
+    const supabase = _adminGuard.supabase
 
-    const supabase = await createServerSupabaseClient()
-    
-    // Check admin access (only admins can delete)
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('role, id')
-      .eq('clerk_id', userId)
-      .single()
-    
-    if (!profile || profile.role !== 'admin') {
+    if (_adminGuard.role !== 'admin') {
       return NextResponse.json({ error: 'Only admins can delete categories' }, { status: 403 })
     }
 
@@ -175,7 +134,7 @@ export async function DELETE(
     // Log the deletion
     if (category) {
       await logActivity({
-        userId: profile.id,
+        userId: _adminGuard.profileId,
         action: 'delete',
         resourceType: 'category',
         resourceId: params.id,
@@ -189,11 +148,7 @@ export async function DELETE(
 
     return NextResponse.json({ success: true })
   } catch (error) {
-    console.error('Delete category error:', error)
-    return NextResponse.json(
-      { error: 'Internal server error' },
-      { status: 500 }
-    )
+    return handleBoundaryError(error, 'admin-categories-delete')
   }
 }
 

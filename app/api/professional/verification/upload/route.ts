@@ -115,17 +115,14 @@ const uploadHandler = compose(
     return ApiErrors.internal(uploadError, 'file upload', context.requestId)
   }
 
-  const { data: { publicUrl } } = supabase.storage
-    .from('verification-documents')
-    .getPublicUrl(storagePath)
-
+  // Store ONLY the private storage object key — NEVER mint or expose a public URL for identity/GDC documents
   const { data: document, error: docError } = await supabase
     .from('verification_documents')
     .insert({
       verification_id: verification.id,
       document_type: documentType,
       file_name: safeDisplayName,
-      file_url: publicUrl,
+      file_url: storagePath,
       file_size: buffer.byteLength,
       mime_type: validation.mime,
     })

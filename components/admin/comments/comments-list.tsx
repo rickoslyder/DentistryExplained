@@ -118,36 +118,30 @@ export function CommentsList({ initialComments = [] }: CommentsListProps) {
   }, [statusFilter, sortBy])
 
   const fetchComments = async () => {
-    if (!supabase) {
-      setLoading(false)
-      return
-    }
-    
     setLoading(true)
     try {
-      let query = supabase
-        .from('comments')
-        .select(`
-          *,
-          articles (title, slug),
-          profiles (first_name, last_name, email, avatar_url),
-          comment_reports (id, reason, status)
-        `)
-        .order(sortBy, { ascending: false })
-        .limit(100)
-
+      const params = new URLSearchParams({ limit: '100' })
       if (statusFilter !== 'all') {
-        query = query.eq('status', statusFilter)
+        params.set('status', statusFilter)
+      }
+      if (searchQuery.trim()) {
+        params.set('search', searchQuery.trim())
       }
 
-      if (searchQuery) {
-        query = query.ilike('content', `%${searchQuery}%`)
+      const response = await fetch(`/api/admin/comments?${params.toString()}`, {
+        credentials: 'include',
+      })
+      if (!response.ok) {
+        throw new Error('Failed to load comments')
       }
-
-      const { data, error } = await query
-
-      if (error) throw error
-      setComments(data || [])
+      const data = await response.json()
+      const items: Comment[] = Array.isArray(data.comments) ? data.comments : []
+      if (sortBy === 'upvotes') {
+        items.sort((a, b) => (b.upvotes || 0) - (a.upvotes || 0))
+      } else if (sortBy === 'downvotes') {
+        items.sort((a, b) => (b.downvotes || 0) - (a.downvotes || 0))
+      }
+      setComments(items)
     } catch (error) {
       console.error('Error fetching comments:', error)
       toast({
@@ -161,15 +155,19 @@ export function CommentsList({ initialComments = [] }: CommentsListProps) {
   }
 
   const updateCommentStatus = async (commentId: string, status: string) => {
-    if (!supabase) return
-    
     try {
-      const { error } = await supabase
-        .from('comments')
-        .update({ status })
-        .eq('id', commentId)
+      // Route all moderation mutations through hardened /api/admin/comments (enforces RBAC + state machine + CAS)
+      const response = await fetch('/api/admin/comments', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ id: commentId, status }),
+      })
 
-      if (error) throw error
+      if (!response.ok) {
+        const errPayload = await response.json().catch(() => ({}))
+        throw new Error(errPayload.error || 'Failed to update comment status')
+      }
 
       toast({
         title: 'Success',
@@ -184,7 +182,7 @@ export function CommentsList({ initialComments = [] }: CommentsListProps) {
       console.error('Error updating comment:', error)
       toast({
         title: 'Error',
-        description: 'Failed to update comment status',
+        description: error instanceof Error ? error.message : 'Failed to update comment status',
         variant: 'destructive'
       })
     }
@@ -192,15 +190,17 @@ export function CommentsList({ initialComments = [] }: CommentsListProps) {
 
   const deleteComment = async (commentId: string) => {
     if (!confirm('Are you sure you want to delete this comment?')) return
-    if (!supabase) return
 
     try {
-      const { error } = await supabase
-        .from('comments')
-        .delete()
-        .eq('id', commentId)
+      const response = await fetch(`/api/admin/comments?id=${encodeURIComponent(commentId)}`, {
+        method: 'DELETE',
+        credentials: 'include',
+      })
 
-      if (error) throw error
+      if (!response.ok) {
+        const errPayload = await response.json().catch(() => ({}))
+        throw new Error(errPayload.error || 'Failed to delete comment')
+      }
 
       toast({
         title: 'Success',
@@ -213,7 +213,7 @@ export function CommentsList({ initialComments = [] }: CommentsListProps) {
       console.error('Error deleting comment:', error)
       toast({
         title: 'Error',
-        description: 'Failed to delete comment',
+        description: error instanceof Error ? error.message : 'Failed to delete comment',
         variant: 'destructive'
       })
     }

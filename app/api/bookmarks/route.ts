@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { handleCorsPreflight } from '@/lib/primitives/api-boundary'
+import { handleBoundaryError, handleCorsPreflight, readBoundedJson } from '@/lib/primitives/api-boundary'
 import { ApiErrors, validateRequestBody, validateQueryParams, paginationSchema, mapDatabaseError } from '@/lib/api-errors'
 import { withAuth, withRateLimit, compose } from '@/lib/api-middleware'
 import { z } from 'zod'
@@ -15,7 +15,12 @@ const createBookmarkHandler = compose(
   withRateLimit(60000, 50), // 50 bookmarks per minute
   withAuth
 )(async (request: NextRequest, context) => {
-  const body = await request.json()
+  let body: unknown
+  try {
+    body = await readBoundedJson(request)
+  } catch (err) {
+    return handleBoundaryError(err, 'bookmarks-post', context.requestId)
+  }
   
   // Validate request body
   const { data: params, error: validationError } = validateRequestBody(

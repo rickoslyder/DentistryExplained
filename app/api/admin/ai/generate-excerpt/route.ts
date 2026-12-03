@@ -1,8 +1,11 @@
 import { requireAdminAction } from '@/lib/primitives/auth-guard'
-import { handleCorsPreflight } from '@/lib/primitives/api-boundary'
+import {
+  handleBoundaryError,
+  handleCorsPreflight,
+  readBoundedJson,
+} from '@/lib/primitives/api-boundary'
+import { buildConfiguredProxyFetchOptions, safeFetch } from '@/lib/primitives/http-safe'
 import { NextRequest, NextResponse } from 'next/server'
-import { auth } from '@clerk/nextjs/server'
-import { createServerSupabaseClient } from '@/lib/supabase-auth'
 import { z } from 'zod'
 
 // Schema for excerpt generation request
@@ -14,31 +17,12 @@ const excerptRequestSchema = z.object({
 })
 
 export async function POST(request: NextRequest) {
-  const _adminGuard = await requireAdminAction('use_admin_ai')
-  if (!_adminGuard.ok) return _adminGuard.response
+  const guard = await requireAdminAction('use_admin_ai')
+  if (!guard.ok) return guard.response
 
   try {
-    // Check authentication
-    const { userId } = await auth()
-    
-    if (!userId) {
-      return new NextResponse('Unauthorized', { status: 401 })
-    }
-    
-    // Check if user is admin
-    const supabase = await createServerSupabaseClient()
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('role')
-      .eq('clerk_id', userId)
-      .single()
-    
-    if (!profile || profile.role !== 'admin') {
-      return new NextResponse('Forbidden', { status: 403 })
-    }
-    
-    // Parse and validate request
-    const body = await request.json()
+    // Parse and validate bounded request body
+    const body = await readBoundedJson(request)
     const { title, content, category, tags } = excerptRequestSchema.parse(body)
     
     // Build context for AI
@@ -75,46 +59,50 @@ Title: ${title}${context}${content ? `\n\nArticle Preview:\n${content.substring(
 
 Return only the excerpt text, no additional formatting or explanation.`
 
-    // Call Gemini 2.5 Flash for fast generation
-    const response = await fetch(`${process.env.LITELLM_PROXY_URL}/v1/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${process.env.LITELLM_API_KEY}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: 'gemini-2.5-flash',
-        messages: [
-          {
-            role: 'system',
-            content: systemPrompt,
-          },
-          {
-            role: 'user',
-            content: userPrompt,
-          },
-        ],
-        temperature: 0.7,
-        max_tokens: 100,
-        stream: false,
-      }),
-    })
+    // Call Gemini 2.5 Flash via SSRF-hardened safeFetch
+    const proxyUrl = process.env.LITELLM_PROXY_URL || ''
+    const response = await safeFetch(
+      `${proxyUrl}/v1/chat/completions`,
+      buildConfiguredProxyFetchOptions(proxyUrl, {
+        method: 'POST',
+        timeoutMs: 30_000,
+        signal: request.signal,
+        headers: {
+          'Authorization': `Bearer ${process.env.LITELLM_API_KEY}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: 'gemini-2.5-flash',
+          messages: [
+            {
+              role: 'system',
+              content: systemPrompt,
+            },
+            {
+              role: 'user',
+              content: userPrompt,
+            },
+          ],
+          temperature: 0.7,
+          max_tokens: 100,
+          stream: false,
+        }),
+      })
+    )
     
     if (!response.ok) {
-      const errorText = await response.text()
-      console.error('LiteLLM excerpt generation error:', errorText)
-      return new NextResponse(
-        JSON.stringify({ 
-          success: false, 
+      console.error('LiteLLM excerpt generation error:', response.status)
+      return NextResponse.json(
+        {
+          success: false,
           error: 'Failed to generate excerpt',
-          details: errorText,
-        }),
-        { status: response.status, headers: { 'Content-Type': 'application/json' } }
+        },
+        { status: response.status >= 400 && response.status < 600 ? response.status : 502 }
       )
     }
     
-    const data = await response.json()
-    const excerpt = data.choices[0].message.content.trim()
+    const data = await response.json() as any
+    const excerpt = (data.choices?.[0]?.message?.content || '').trim()
     
     return NextResponse.json({
       success: true,
@@ -123,27 +111,7 @@ Return only the excerpt text, no additional formatting or explanation.`
       model: data.model,
     })
   } catch (error) {
-    console.error('Error generating excerpt:', error)
-    
-    if (error instanceof z.ZodError) {
-      return new NextResponse(
-        JSON.stringify({ 
-          success: false, 
-          error: 'Invalid request data',
-          details: error.errors,
-        }),
-        { status: 400, headers: { 'Content-Type': 'application/json' } }
-      )
-    }
-    
-    return new NextResponse(
-      JSON.stringify({ 
-        success: false, 
-        error: 'Failed to generate excerpt',
-        details: error instanceof Error ? error.message : 'Unknown error',
-      }),
-      { status: 500, headers: { 'Content-Type': 'application/json' } }
-    )
+    return handleBoundaryError(error, 'admin-ai-generate-excerpt')
   }
 }
 

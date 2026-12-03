@@ -3,6 +3,7 @@ import { auth } from '@clerk/nextjs/server'
 import { ApiErrors } from '@/lib/api-errors'
 import { ResearchService, ResearchRequestSchema } from '@/lib/research'
 import { createRouteSupabaseClient } from '@/lib/supabase-auth'
+import { readBoundedJson, handleBoundaryError } from '@/lib/primitives/api-boundary'
 
 export async function POST(request: NextRequest) {
   try {
@@ -40,7 +41,7 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    const body = await request.json()
+    const body = await readBoundedJson(request)
     const validatedData = ResearchRequestSchema.parse(body)
 
     const researchService = new ResearchService()
@@ -78,7 +79,7 @@ export async function POST(request: NextRequest) {
     if (error instanceof Error && error.message.includes('Research service error')) {
       return ApiErrors.externalService(error.message, 'research-service')
     }
-    
-    return ApiErrors.internal(error, 'professional-research')
+
+    return handleBoundaryError(error, 'professional-research')
   }
 }

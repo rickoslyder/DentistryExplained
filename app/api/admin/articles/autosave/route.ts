@@ -6,6 +6,8 @@ import {
   handleCorsPreflight,
   readBoundedJson,
 } from '@/lib/primitives/api-boundary'
+import { escapeHtmlText } from '@/lib/primitives/sanitize'
+import { sanitizeMdxArticleContent } from '@/lib/primitives/mdx-safe'
 import {
   canApplyAutosave,
   normalizeArticleStatus,
@@ -29,6 +31,22 @@ const autosaveSchema = z.object({
   metadata: z.record(z.unknown()).optional(),
 })
 
+function sanitizeDraftFields(
+  fields: Omit<z.infer<typeof autosaveSchema>, 'articleId' | 'expectedVersion'>
+) {
+  return {
+    ...fields,
+    ...(fields.title !== undefined ? { title: escapeHtmlText(fields.title) } : {}),
+    ...(fields.content !== undefined ? { content: sanitizeMdxArticleContent(fields.content) } : {}),
+    ...(fields.excerpt !== undefined ? { excerpt: escapeHtmlText(fields.excerpt) } : {}),
+    ...(fields.seo_title !== undefined ? { seo_title: escapeHtmlText(fields.seo_title) } : {}),
+    ...(fields.seo_description !== undefined
+      ? { seo_description: escapeHtmlText(fields.seo_description) }
+      : {}),
+    ...(fields.tags !== undefined ? { tags: fields.tags.map((t) => escapeHtmlText(t)) } : {}),
+  }
+}
+
 export async function POST(request: NextRequest) {
   try {
     const guard = await requireAdminAction('manage_articles')
@@ -36,17 +54,36 @@ export async function POST(request: NextRequest) {
 
     const body = await readBoundedJson(request)
     const validatedData = autosaveSchema.parse(body)
-    const { expectedVersion, articleId, ...draftFields } = validatedData
+    const { expectedVersion, articleId, ...rawDraftFields } = validatedData
+    const draftFields = sanitizeDraftFields(rawDraftFields)
 
     if (articleId) {
-      // Load authoritative article status + latest draft version for optimistic fencing
-      const { data: articleRow } = await guard.supabase
+      // Mandatory optimistic version fencing for existing articles (never default to currentVersion)
+      if (expectedVersion === undefined) {
+        return NextResponse.json(
+          { error: 'expectedVersion is required when autosaving an existing article' },
+          { status: 400 }
+        )
+      }
+
+      // Fail closed on missing article or unrecognized status (never default to 'draft')
+      const { data: articleRow, error: articleError } = await guard.supabase
         .from('articles')
         .select('id, status')
         .eq('id', articleId)
         .single()
 
-      const currentStatus = normalizeArticleStatus(articleRow?.status) ?? 'draft'
+      if (articleError || !articleRow) {
+        return NextResponse.json({ error: 'Article not found' }, { status: 404 })
+      }
+
+      const currentStatus = normalizeArticleStatus(articleRow.status)
+      if (!currentStatus) {
+        return NextResponse.json(
+          { error: 'Article has an unrecognized status; autosave refused' },
+          { status: 409 }
+        )
+      }
 
       const { data: latestDraft } = await guard.supabase
         .from('article_drafts')
@@ -58,9 +95,8 @@ export async function POST(request: NextRequest) {
         .single()
 
       const currentVersion = latestDraft?.draft_version ?? 0
-      const incomingBaseVersion = expectedVersion ?? currentVersion
 
-      const decision = canApplyAutosave(currentStatus, currentVersion, incomingBaseVersion)
+      const decision = canApplyAutosave(currentStatus, currentVersion, expectedVersion)
       if (!decision.allowed) {
         return NextResponse.json(
           {
@@ -85,8 +121,59 @@ export async function POST(request: NextRequest) {
         .single()
 
       if (draftError) {
+        // Postgres unique violation on (article_id, user_id, draft_version) -> 409 Conflict
+        if (draftError.code === '23505') {
+          return NextResponse.json(
+            {
+              error: 'Concurrent autosave version conflict; reload latest draft',
+              currentVersion: decision.nextVersion,
+              status: currentStatus,
+            },
+            { status: 409 }
+          )
+        }
         console.error('Error creating draft:', draftError.message)
         return NextResponse.json({ error: 'Failed to save draft' }, { status: 500 })
+      }
+
+      // Post-insert fencing verification against concurrent archive or duplicate draft_version race
+      const [{ data: recheckArticle }, { data: competingDrafts }] = await Promise.all([
+        guard.supabase.from('articles').select('status').eq('id', articleId).single(),
+        guard.supabase
+          .from('article_drafts')
+          .select('id, draft_version, created_at')
+          .eq('article_id', articleId)
+          .eq('user_id', guard.profileId)
+          .gte('draft_version', decision.nextVersion)
+          .order('draft_version', { ascending: false })
+          .order('created_at', { ascending: true }),
+      ])
+
+      const recheckStatus = normalizeArticleStatus(recheckArticle?.status)
+      const highestCompeting = competingDrafts?.[0]
+      const lostVersionRace =
+        Boolean(competingDrafts && competingDrafts.length > 1) &&
+        highestCompeting?.id !== draft.id
+
+      if (recheckStatus === 'archived' || !recheckStatus || lostVersionRace) {
+        // Compensate by removing losing/archived draft row and fail closed with 409
+        await guard.supabase
+          .from('article_drafts')
+          .delete()
+          .eq('id', draft.id)
+          .then(undefined, () => {})
+
+        return NextResponse.json(
+          {
+            error:
+              recheckStatus === 'archived'
+                ? 'Article was archived concurrently; autosave aborted'
+                : 'Concurrent autosave conflict detected; reload latest draft',
+            currentVersion: highestCompeting?.draft_version ?? decision.nextVersion,
+            status: recheckStatus ?? currentStatus,
+          },
+          { status: 409 }
+        )
       }
 
       await guard.supabase
