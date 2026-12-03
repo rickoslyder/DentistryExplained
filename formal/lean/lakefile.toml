@@ -1,0 +1,9 @@
+name = "DentistryTables"
+version = "0.1.0"
+defaultTargets = ["DentistryTables"]
+
+[leanOptions]
+warningAsError = true
+
+[[lean_lib]]
+name = "DentistryTables"
