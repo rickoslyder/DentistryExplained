@@ -1,0 +1,114 @@
+name: CI Hardening & Formal Verification
+
+on:
+  push:
+    branches: [main, master, "hardening/**"]
+  pull_request:
+    branches: [main, master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify-app:
+    name: Typecheck, Tests, Ratchets & Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.21.1"
+          cache: "npm"
+
+      - name: Install dependencies (locked)
+        run: npm ci --legacy-peer-deps --no-audit --no-fund
+
+      - name: TypeScript typecheck
+        run: npx tsc --noEmit
+
+      - name: Hardening, property & ratchet self-tests
+        run: npm test
+
+      - name: Architecture & security AST/lexer ratchets
+        run: node scripts/check_architecture_ratchets.mjs
+
+      - name: Production Next.js build
+        run: npm run build
+
+  verify-lean:
+    name: Lean 4.16.0 Formal Proofs & Axiom Audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.21.1"
+
+      - name: Verify Generated.lean matches live lib/state/ tables
+        run: node scripts/export_state_tables.mjs --check
+
+      - name: Cache elan / Lean 4.16.0 toolchain
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.elan
+            formal/lean/.lake
+          key: lean-4.16.0-${{ hashFiles('formal/lean/lean-toolchain', 'formal/lean/lakefile.toml') }}
+
+      - name: Install elan if not cached
+        run: |
+          if [ ! -x "$HOME/.elan/bin/lake" ]; then
+            curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+              | sh -s -- -y --default-toolchain none
+          fi
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Build Lean proofs & run AxiomAudit
+        working-directory: formal/lean
+        run: |
+          lake build
+          lake env lean -DwarningAsError=true AxiomAudit.lean
+
+  verify-tla:
+    name: TLA+ / TLC v1.7.4 Concurrency Model Checking
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup OpenJDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Cache tla2tools-v1.7.4.jar
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/share/tla/tla2tools-v1.7.4.jar
+          key: tla2tools-v1.7.4-936a262061c91469
+
+      - name: Download & SHA256-verify tla2tools-v1.7.4.jar if missing
+        run: |
+          TLA_DIR="$HOME/.local/share/tla"
+          TLA_JAR="$TLA_DIR/tla2tools-v1.7.4.jar"
+          EXPECTED_SHA="936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
+          mkdir -p "$TLA_DIR"
+          if [ ! -f "$TLA_JAR" ]; then
+            curl -fsSL -o "$TLA_JAR" \
+              "https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar"
+          fi
+          echo "${EXPECTED_SHA}  ${TLA_JAR}" | sha256sum -c -
+
+      - name: Run TLC Fixed (0 dead actions) & Buggy (expected safety violation) checks
+        run: python3 scripts/run_tla.py
