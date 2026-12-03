@@ -4,6 +4,8 @@ import { auth, clerkClient } from '@clerk/nextjs/server'
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { requireAdminAction } from '@/lib/primitives/auth-guard'
+import { createServerSupabaseClient } from '@/lib/supabase-auth'
+import { supabaseAdmin } from '@/lib/supabase'
 import { logActivity, ActivityMetadata } from '@/lib/activity-logger'
 import {
   canGrantRole,
@@ -62,13 +64,30 @@ export async function updateUserMetadata(metadata: Record<string, unknown>) {
 
     const client = await clerkClient()
     const existing = await client.users.getUser(userId)
-    const existingPublic = (existing.publicMetadata || {}) as Record<string, unknown>
+    const existingPublic = { ...((existing.publicMetadata || {}) as Record<string, unknown>) }
 
-    // Preserve authoritative server-owned fields (role, userType, verificationStatus)
+    // Fetch authoritative Supabase profile so stale Clerk publicMetadata.role can NEVER be preserved/re-emitted
+    const db = supabaseAdmin || (await createServerSupabaseClient())
+    const { data: authoritativeProfile, error: profileError } = await db
+      .from('profiles')
+      .select('role, user_type')
+      .eq('clerk_id', userId)
+      .single()
+
+    if (profileError || !authoritativeProfile) {
+      return { success: false, error: 'Authoritative user profile not found' }
+    }
+
+    // Remove any potentially stale privileged keys from existingPublic before re-attaching authoritative values
+    delete existingPublic.role
+    delete existingPublic.userType
+
     await client.users.updateUserMetadata(userId, {
       publicMetadata: {
         ...existingPublic,
         ...parsed.data,
+        role: authoritativeProfile.role || 'user',
+        userType: authoritativeProfile.user_type || 'patient',
       },
     })
 
@@ -118,8 +137,12 @@ export async function grantAdminAccess(clerkUserId: string) {
     }
 
     const client = await clerkClient()
+    const existingClerkUser = await client.users.getUser(targetClerkId)
+    const existingPublic = (existingClerkUser.publicMetadata || {}) as Record<string, unknown>
+
     await client.users.updateUserMetadata(targetClerkId, {
       publicMetadata: {
+        ...existingPublic,
         userType: 'professional',
         role: 'admin',
       },
@@ -138,6 +161,7 @@ export async function grantAdminAccess(clerkUserId: string) {
       // Roll back Clerk metadata on DB failure
       await client.users.updateUserMetadata(targetClerkId, {
         publicMetadata: {
+          ...existingPublic,
           userType: targetProfile.user_type || 'patient',
           role: targetProfile.role || 'user',
         },

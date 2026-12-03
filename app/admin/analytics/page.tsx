@@ -1,4 +1,5 @@
 import { createServerSupabaseClient } from '@/lib/supabase-auth'
+import { requireAdminPageAction } from '@/lib/primitives/auth-guard'
 import { AnalyticsDashboard } from '@/components/admin/analytics-dashboard'
 import { EnhancedAnalyticsDashboard } from '@/components/admin/analytics-dashboard-enhanced'
 import { EnhancedAnalyticsDashboardLive } from '@/components/admin/analytics-dashboard-enhanced-live'
@@ -237,6 +238,7 @@ async function getEnhancedAnalyticsDataOptimized(days: number = 7) {
 }
 
 export default async function AnalyticsPage({ searchParams }: PageProps) {
+  await requireAdminPageAction('view_analytics')
   const params = await searchParams
   const days = parseInt(params.days || '7')
   const enhancedData = await getEnhancedAnalyticsDataOptimized(days)

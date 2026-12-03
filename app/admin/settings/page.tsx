@@ -1,9 +1,11 @@
+import { requireAdminPageAction } from '@/lib/primitives/auth-guard'
 import { SettingsManagerWrapper } from '@/components/admin/settings-manager-wrapper'
 
 export const dynamic = 'force-dynamic'
 
 
-export default function SettingsPage() {
+export default async function SettingsPage() {
+  await requireAdminPageAction('manage_settings')
   return (
     <div>
       <div className="mb-8">

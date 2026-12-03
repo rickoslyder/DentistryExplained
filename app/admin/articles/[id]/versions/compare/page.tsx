@@ -1,7 +1,6 @@
 import { Suspense } from 'react'
-import { currentUser } from '@clerk/nextjs/server'
 import { redirect } from 'next/navigation'
-import { createServerSupabaseClient } from '@/lib/supabase-auth'
+import { requireAdminPageAction } from '@/lib/primitives/auth-guard'
 import { VersionDiffViewer } from '@/components/admin/version-diff-viewer'
 import { Button } from '@/components/ui/button'
 import { ArrowLeft } from 'lucide-react'
@@ -12,22 +11,9 @@ export default async function VersionComparePage({
 }: {
   params: Promise<{ id: string }>
 }) {
+  const guard = await requireAdminPageAction('manage_articles')
   const params = await paramsPromise
-  const user = await currentUser()
-  if (!user) redirect('/sign-in')
-
-  const supabase = await createServerSupabaseClient()
-  
-  // Check if user has admin/editor access
-  const { data: profile } = await supabase
-    .from('profiles')
-    .select('role')
-    .eq('clerk_id', user.id)
-    .single()
-  
-  if (!profile || !['admin', 'editor'].includes(profile.role || '')) {
-    redirect('/admin')
-  }
+  const supabase = guard.supabase
 
   // Get article details
   const { data: article } = await supabase

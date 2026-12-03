@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { clerkClient } from '@clerk/nextjs/server'
 import { z } from 'zod'
 import { requireAdminAction } from '@/lib/primitives/auth-guard'
 import {
@@ -49,6 +50,33 @@ export async function PUT(
     }
 
     const originalRole = targetUser.role || 'user'
+    const originalUserType = targetUser.user_type || 'patient'
+
+    // Synchronize role change to Clerk publicMetadata FIRST (fail closed if Clerk fails)
+    const client = await clerkClient()
+    let existingPublic: Record<string, unknown> = {}
+    if (targetUser.clerk_id) {
+      try {
+        const existingClerkUser = await client.users.getUser(targetUser.clerk_id)
+        existingPublic = (existingClerkUser.publicMetadata || {}) as Record<string, unknown>
+        await client.users.updateUserMetadata(targetUser.clerk_id, {
+          publicMetadata: {
+            ...existingPublic,
+            role,
+            userType: originalUserType,
+          },
+        })
+      } catch (clerkError) {
+        console.error(
+          'Error synchronizing role to Clerk metadata:',
+          clerkError instanceof Error ? clerkError.message : 'Unknown error'
+        )
+        return NextResponse.json(
+          { error: 'Failed to synchronize role with identity provider' },
+          { status: 500 }
+        )
+      }
+    }
 
     const { data: updatedUser, error } = await guard.supabase
       .from('profiles')
@@ -58,6 +86,18 @@ export async function PUT(
       .single()
 
     if (error) {
+      // Roll back Clerk publicMetadata on DB failure
+      if (targetUser.clerk_id) {
+        await client.users
+          .updateUserMetadata(targetUser.clerk_id, {
+            publicMetadata: {
+              ...existingPublic,
+              role: originalRole,
+              userType: originalUserType,
+            },
+          })
+          .catch(() => {})
+      }
       return NextResponse.json({ error: 'Failed to update role' }, { status: 500 })
     }
 

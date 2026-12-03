@@ -1,6 +1,7 @@
 import { createServerSupabaseClient } from '@/lib/supabase-auth'
 import { UsersManager } from '@/components/admin/users-manager'
 import { buildSafePostgrestIlikeOr } from '@/lib/primitives/sanitize'
+import { requireAdminPageAction } from '@/lib/primitives/auth-guard'
 
 export const dynamic = 'force-dynamic'
 
@@ -100,6 +101,7 @@ async function getUserStats() {
 }
 
 export default async function UsersPage({ searchParams: searchParamsPromise }: PageProps) {
+  await requireAdminPageAction('manage_users')
   const searchParams = await searchParamsPromise
   const currentPage = parseInt(searchParams.page || '1')
   const { users, totalCount } = await getUsers(

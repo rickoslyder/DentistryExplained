@@ -28,16 +28,15 @@ import { toast } from 'sonner'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Textarea } from '@/components/ui/textarea'
 import { Separator } from '@/components/ui/separator'
-import { serialize } from 'next-mdx-remote/serialize'
 import { MDXRemote, MDXRemoteSerializeResult } from 'next-mdx-remote'
 import remarkGfm from 'remark-gfm'
 import matter from 'gray-matter'
 import { useDebouncedCallback } from 'use-debounce'
+import { safeSerializeMdx } from '@/lib/primitives/mdx-safe'
+import { safeBaseMdxComponents } from '@/lib/mdx-safe-components'
 
 // Import MDX components from central registry
 import { MDX_COMPONENTS } from '@/lib/mdx-components-registry'
-import Link from 'next/link'
-import Image from 'next/image'
 import { htmlToMdx, extractTextFromHtml } from '@/lib/html-to-mdx'
 
 type ViewMode = 'editor' | 'preview' | 'split'
@@ -77,25 +76,8 @@ const mdxComponents = {
     <em className="italic" {...props}>{children}</em>
   ),
   
-  // Links
-  a: ({ href, children, ...props }: any) => {
-    const isInternal = href?.startsWith('/') || href?.startsWith('#')
-    return isInternal ? (
-      <Link href={href} className="text-primary underline-offset-4 hover:underline" {...props}>
-        {children}
-      </Link>
-    ) : (
-      <a 
-        href={href} 
-        target="_blank" 
-        rel="noopener noreferrer"
-        className="text-primary underline-offset-4 hover:underline"
-        {...props}
-      >
-        {children}
-      </a>
-    )
-  },
+  // Hardened links, images, iframes & VideoEmbed
+  ...safeBaseMdxComponents,
   
   // Lists
   ul: ({ children, ...props }: any) => (
@@ -142,26 +124,14 @@ const mdxComponents = {
     <td className="px-4 py-2 border-t" {...props}>{children}</td>
   ),
   
-  // Images
-  img: ({ src, alt, ...props }: any) => (
-    <div className="my-4">
-      <Image
-        src={src}
-        alt={alt || ''}
-        width={800}
-        height={400}
-        className="rounded-lg w-full h-auto"
-        {...props}
-      />
-    </div>
-  ),
-  
   // Horizontal rule
   hr: (props: any) => <Separator className="my-8" {...props} />,
   
   
   // Merge with all components from central registry
-  ...MDX_COMPONENTS
+  ...MDX_COMPONENTS,
+  // Ensure hardened base primitives can never be shadowed
+  ...safeBaseMdxComponents,
 }
 
 // Editor View Component - memoized to prevent re-renders
@@ -374,12 +344,10 @@ export default function MDXEditorAdvanced({
         // Parse frontmatter
         const { content: mdxContent } = matter(content)
         
-        // Serialize MDX
-        const serialized = await serialize(mdxContent, {
-          mdxOptions: {
-            remarkPlugins: [remarkGfm],
-            development: process.env.NODE_ENV === 'development'
-          }
+        // Serialize MDX with AST-level JS expression/ESM/XSS neutralization
+        const serialized = await safeSerializeMdx(mdxContent, {
+          remarkPlugins: [remarkGfm],
+          development: process.env.NODE_ENV === 'development',
         })
         
         setSerializedContent(serialized)

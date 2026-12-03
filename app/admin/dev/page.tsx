@@ -1,5 +1,6 @@
 import { Metadata } from 'next'
 import Link from 'next/link'
+import { requireAdminPageAction } from '@/lib/primitives/auth-guard'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -60,7 +61,8 @@ const devTools = [
   }
 ]
 
-export default function DevToolsPage() {
+export default async function DevToolsPage() {
+  await requireAdminPageAction('manage_settings')
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between">

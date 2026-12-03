@@ -1,7 +1,5 @@
-import { currentUser } from '@clerk/nextjs/server'
-import { redirect } from 'next/navigation'
 import { notFound } from 'next/navigation'
-import { createServerSupabaseClient } from '@/lib/supabase-auth'
+import { requireAdminPageAction } from '@/lib/primitives/auth-guard'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -16,22 +14,9 @@ export default async function VersionPreviewPage({
 }: {
   params: Promise<{ id: string; versionId: string }>
 }) {
+  const guard = await requireAdminPageAction('manage_articles')
   const params = await paramsPromise
-  const user = await currentUser()
-  if (!user) redirect('/sign-in')
-
-  const supabase = await createServerSupabaseClient()
-  
-  // Check if user has admin/editor access
-  const { data: profile } = await supabase
-    .from('profiles')
-    .select('role')
-    .eq('clerk_id', user.id)
-    .single()
-  
-  if (!profile || !['admin', 'editor'].includes(profile.role || '')) {
-    redirect('/admin')
-  }
+  const supabase = guard.supabase
 
   // Get the version
   const { data: version, error } = await supabase

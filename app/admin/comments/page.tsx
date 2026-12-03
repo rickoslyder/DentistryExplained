@@ -1,9 +1,11 @@
+import { requireAdminPageAction } from '@/lib/primitives/auth-guard'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { CommentsStats } from '@/components/admin/comments/comments-stats'
 import { CommentsList } from '@/components/admin/comments/comments-list'
 import { CommentsReports } from '@/components/admin/comments/comments-reports'
 
-export default function CommentsPage() {
+export default async function CommentsPage() {
+  await requireAdminPageAction('moderate_comments')
   return (
     <div className="space-y-6">
       <div>

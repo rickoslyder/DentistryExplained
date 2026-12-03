@@ -1,8 +1,9 @@
-import { serialize } from 'next-mdx-remote/serialize'
 import { MDXRemoteSerializeResult } from 'next-mdx-remote'
 import remarkGfm from 'remark-gfm'
 import rehypeHighlight from 'rehype-highlight'
 import matter from 'gray-matter'
+import { safeSerializeMdx } from '@/lib/primitives/mdx-safe'
+import { safeBaseMdxComponents } from '@/lib/mdx-safe-components'
 
 export interface MDXFrontmatter {
   title: string
@@ -24,8 +25,10 @@ export interface ProcessedMDX {
   wordCount: number
 }
 
-// Custom components for MDX rendering
+// Custom components for MDX rendering (inherits hardened a, img, iframe, Link, Image, VideoEmbed)
 export const mdxComponents = {
+  ...safeBaseMdxComponents,
+
   // Dental-specific components
   ToothDiagram: ({ teeth }: { teeth: number[] }) => (
     <div className="tooth-diagram p-4 bg-gray-50 rounded-lg">
@@ -124,23 +127,6 @@ export const mdxComponents = {
       <div className="text-gray-700">A: {children}</div>
     </div>
   ),
-  
-  // Video embed
-  VideoEmbed: ({ url, title }: { url: string; title?: string }) => (
-    <div className="video-embed mb-6">
-      <div className="aspect-w-16 aspect-h-9">
-        <iframe
-          src={url}
-          title={title || 'Video'}
-          frameBorder="0"
-          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-          allowFullScreen
-          className="w-full h-full rounded-lg"
-        />
-      </div>
-      {title && <p className="text-sm text-gray-600 mt-2 text-center">{title}</p>}
-    </div>
-  ),
 }
 
 // Process MDX content with frontmatter
@@ -152,13 +138,10 @@ export async function processMDX(source: string): Promise<ProcessedMDX> {
   const wordCount = rawContent.split(/\s+/g).length
   const readTime = Math.ceil(wordCount / 225) // Average reading speed
   
-  // Serialize MDX
-  const content = await serialize(rawContent, {
-    parseFrontmatter: false, // We already parsed it
-    mdxOptions: {
-      remarkPlugins: [remarkGfm],
-      rehypePlugins: [rehypeHighlight],
-    },
+  // Serialize MDX with AST-level JS expression/ESM/XSS neutralization
+  const content = await safeSerializeMdx(rawContent, {
+    remarkPlugins: [remarkGfm],
+    rehypePlugins: [rehypeHighlight],
   })
   
   return {

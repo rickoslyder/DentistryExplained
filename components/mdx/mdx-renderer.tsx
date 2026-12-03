@@ -3,6 +3,7 @@
 import { MDXRemoteSerializeResult } from 'next-mdx-remote'
 import { MDXWithGlossary } from '@/components/mdx/mdx-with-glossary'
 import { mdxComponents } from '@/lib/mdx'
+import { validateSafeImageUrl } from '@/lib/primitives/sanitize'
 import { Card } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -206,15 +207,19 @@ export function MDXRenderer({
           </header>
           
           {/* Featured Image */}
-          {frontmatter.featuredImage && (
-            <div className="mb-8 rounded-lg overflow-hidden">
-              <img
-                src={frontmatter.featuredImage}
-                alt={frontmatter.title}
-                className="w-full h-auto"
-              />
-            </div>
-          )}
+          {(() => {
+            const safeFeaturedImage = validateSafeImageUrl(frontmatter.featuredImage)
+            if (!safeFeaturedImage) return null
+            return (
+              <div className="mb-8 rounded-lg overflow-hidden">
+                <img
+                  src={safeFeaturedImage}
+                  alt={frontmatter.title}
+                  className="w-full h-auto"
+                />
+              </div>
+            )
+          })()}
           
           {/* MDX Content */}
           <div className="prose prose-lg max-w-none">

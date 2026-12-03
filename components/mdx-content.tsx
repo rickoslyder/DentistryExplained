@@ -2,13 +2,8 @@
 
 import { useMemo } from 'react'
 import { MDXRemote, MDXRemoteSerializeResult } from 'next-mdx-remote'
-import {
-  sanitizeHtmlSafe,
-  validateSafeEmbedUrl,
-  validateSafeLinkUrl,
-} from '@/lib/primitives/sanitize'
-import Image from 'next/image'
-import Link from 'next/link'
+import { sanitizeHtmlSafe } from '@/lib/primitives/sanitize'
+import { safeBaseMdxComponents } from '@/lib/mdx-safe-components'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
@@ -63,29 +58,8 @@ const components = {
     <em className="italic" {...props}>{children}</em>
   ),
   
-  // Links (strict URL scheme validation — blocks javascript:, data:, //evil.com, /\evil.com)
-  a: ({ href, children, ...props }: any) => {
-    const safeHref = validateSafeLinkUrl(href)
-    if (!safeHref) {
-      return <span className="text-muted-foreground">{children}</span>
-    }
-    const isInternal = safeHref.startsWith('/') || safeHref.startsWith('#')
-    return isInternal ? (
-      <Link href={safeHref} className="text-primary underline-offset-4 hover:underline" {...props}>
-        {children}
-      </Link>
-    ) : (
-      <a
-        href={safeHref}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="text-primary underline-offset-4 hover:underline"
-        {...props}
-      >
-        {children}
-      </a>
-    )
-  },
+  // Links, images, iframes & VideoEmbed inherited from single-owner safeBaseMdxComponents
+  ...safeBaseMdxComponents,
   
   // Lists
   ul: ({ children, ...props }: any) => (
@@ -130,20 +104,6 @@ const components = {
   ),
   td: ({ children, ...props }: any) => (
     <td className="px-4 py-2 border-t" {...props}>{children}</td>
-  ),
-  
-  // Images
-  img: ({ src, alt, ...props }: any) => (
-    <div className="my-4">
-      <Image
-        src={src}
-        alt={alt || ''}
-        width={800}
-        height={400}
-        className="rounded-lg w-full h-auto"
-        {...props}
-      />
-    </div>
   ),
   
   // Horizontal rule
@@ -272,29 +232,6 @@ const components = {
       {children}
     </ol>
   ),
-  
-  VideoEmbed: ({ url, title }: any) => {
-    const safeEmbedUrl = validateSafeEmbedUrl(url)
-    if (!safeEmbedUrl) {
-      return null
-    }
-    return (
-      <div className="video-embed mb-6">
-        <div className="relative pb-[56.25%] h-0">
-          <iframe
-            src={safeEmbedUrl}
-            title={title || 'Video'}
-            frameBorder="0"
-            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-            allowFullScreen
-            sandbox="allow-scripts allow-same-origin allow-presentation"
-            className="absolute top-0 left-0 w-full h-full rounded-lg"
-          />
-        </div>
-        {title && <p className="text-sm text-gray-600 mt-2 text-center">{title}</p>}
-      </div>
-    )
-  },
   
   Badge,
   Button,

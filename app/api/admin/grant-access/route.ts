@@ -49,10 +49,14 @@ export async function POST(req: NextRequest) {
 
     const nextUserType = role === 'admin' || role === 'editor' ? 'professional' : (targetProfile.user_type || 'patient')
     const client = await clerkClient()
+    let existingPublic: Record<string, unknown> = {}
 
     try {
+      const existingClerkUser = await client.users.getUser(targetProfile.clerk_id)
+      existingPublic = (existingClerkUser.publicMetadata || {}) as Record<string, unknown>
       await client.users.updateUserMetadata(targetProfile.clerk_id, {
         publicMetadata: {
+          ...existingPublic,
           userType: nextUserType,
           role,
         },
@@ -75,6 +79,7 @@ export async function POST(req: NextRequest) {
       console.error('Error updating Supabase profile:', updateError.message)
       await client.users.updateUserMetadata(targetProfile.clerk_id, {
         publicMetadata: {
+          ...existingPublic,
           userType: targetProfile.user_type || 'patient',
           role: targetProfile.role || 'user',
         },

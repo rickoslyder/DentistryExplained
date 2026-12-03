@@ -5,6 +5,7 @@
  */
 
 import { NextResponse } from 'next/server'
+import { redirect } from 'next/navigation'
 import { auth } from '@clerk/nextjs/server'
 import { createServerSupabaseClient } from '@/lib/supabase-auth'
 import { supabaseAdmin } from '@/lib/supabase'
@@ -167,4 +168,20 @@ export async function requireEditor(requestId?: string): Promise<AuthGuardResult
 
 export async function requireModerator(requestId?: string): Promise<AuthGuardResult> {
   return requireAdminAction('moderate_comments', requestId)
+}
+
+/**
+ * Fail-closed RBAC guard for Server Component admin pages & layouts (`app/admin/**`).
+ * Must be awaited BEFORE executing any Supabase queries or rendering sensitive UI.
+ * Redirects unauthenticated users to `/sign-in` and unauthorized roles to `/access-denied`.
+ */
+export async function requireAdminPageAction(action: AdminAction): Promise<AuthGuardSuccess> {
+  const guard = await requireAdminAction(action)
+  if (!guard.ok) {
+    if (guard.status === 401) {
+      redirect('/sign-in')
+    }
+    redirect('/access-denied')
+  }
+  return guard
 }
