@@ -235,6 +235,8 @@ function renderLean() {
     `def maxImportArticles : Nat := ${policy.SECURITY_LIMITS.maxImportArticles}`,
     `def maxRateLimitEntries : Nat := ${policy.SECURITY_LIMITS.maxRateLimitEntries}`,
     `def maxRedirects : Nat := ${policy.SECURITY_LIMITS.maxRedirects}`,
+    `def maxOutboundResponseBytes : Nat := ${policy.SECURITY_LIMITS.maxOutboundResponseBytes}`,
+    `def maxMultipartParts : Nat := ${policy.SECURITY_LIMITS.maxMultipartParts}`,
     '',
     'end DentistryTables',
     ''

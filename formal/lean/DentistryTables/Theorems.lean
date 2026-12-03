@@ -197,7 +197,9 @@ theorem security_limits_positive_and_monotone :
     0 < maxWebhookBytes ∧
     0 < maxImportArticles ∧
     0 < maxRateLimitEntries ∧
-    0 < maxRedirects := by
+    0 < maxRedirects ∧
+    0 < maxOutboundResponseBytes ∧
+    0 < maxMultipartParts := by
   decide
 
 end DentistryTables

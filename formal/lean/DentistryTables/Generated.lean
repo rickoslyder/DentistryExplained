@@ -270,5 +270,7 @@ def maxMediaUploadBytes : Nat := 10485760
 def maxImportArticles : Nat := 500
 def maxRateLimitEntries : Nat := 10000
 def maxRedirects : Nat := 3
+def maxOutboundResponseBytes : Nat := 10485760
+def maxMultipartParts : Nat := 100
 
 end DentistryTables

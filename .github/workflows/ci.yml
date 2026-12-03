@@ -58,18 +58,27 @@ jobs:
         run: node scripts/export_state_tables.mjs --check
 
       - name: Cache elan / Lean 4.16.0 toolchain
+        id: cache-elan
         uses: actions/cache@v4
         with:
           path: |
             ~/.elan
             formal/lean/.lake
-          key: lean-4.16.0-${{ hashFiles('formal/lean/lean-toolchain', 'formal/lean/lakefile.toml') }}
+          key: lean-4.16.0-elan-v4.2.4-${{ hashFiles('formal/lean/lean-toolchain', 'formal/lean/lakefile.toml') }}
 
-      - name: Install elan if not cached
+      - name: Install SHA256-pinned elan v4.2.4 if not cached
         run: |
-          if [ ! -x "$HOME/.elan/bin/lake" ]; then
-            curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
-              | sh -s -- -y --default-toolchain none
+          if [ ! -x "$HOME/.elan/bin/lake" ] || [ ! -x "$HOME/.elan/bin/elan" ]; then
+            ELAN_VERSION="v4.2.4"
+            ELAN_TARBALL="elan-x86_64-unknown-linux-gnu.tar.gz"
+            EXPECTED_SHA="42b94d4244e8353142c456ec0e4ca6528fd898a6c604d4059f494e706e431f63"
+            TMP_DIR="$(mktemp -d)"
+            trap 'rm -rf "$TMP_DIR"' EXIT
+            curl -fsSL -o "$TMP_DIR/$ELAN_TARBALL" \
+              "https://github.com/leanprover/elan/releases/download/${ELAN_VERSION}/${ELAN_TARBALL}"
+            echo "${EXPECTED_SHA}  ${TMP_DIR}/${ELAN_TARBALL}" | sha256sum -c -
+            tar -xzf "$TMP_DIR/$ELAN_TARBALL" -C "$TMP_DIR"
+            "$TMP_DIR/elan-init" -y --default-toolchain none
           fi
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 

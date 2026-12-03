@@ -1,6 +1,5 @@
 import Lean
-import DentistryTables.Generated
-import DentistryTables.Theorems
+import DentistryTables
 
 open Lean
 
@@ -10,26 +9,56 @@ def standardAxioms : List Name :=
 def lcnfCompilerAxioms : List Name :=
   standardAxioms ++ [`lcProof, `lcUnreachable]
 
-def targetModules : List Name :=
+def requiredModules : List Name :=
   [`DentistryTables.Generated, `DentistryTables.Theorems]
 
+/--
+  Verifies strictly that a declaration is compiler-synthesized LCNF stage-1/stage-2 IR:
+  - Must have `declName.isInternal == true`
+  - Must be a `.defnInfo` with `DefinitionSafety.unsafe` AND `ReducibilityHints.opaque`
+    (user-written safe defs have `.safe` and user-written defs have `.regular _`;
+    furthermore `unsafe` is forbidden in Lean source by our lexer ratchet, and Lean's
+    kernel prevents any theorem or safe definition from referencing `.unsafe` decls)
+  - Must have an existing parent declaration in the exact same module
+-/
 def isCompilerStageIr (env : Environment) (declName : Name) (info : ConstantInfo) : Bool :=
-  match info, declName with
-  | .defnInfo _, .str parent "_cstage1" => env.constants.contains parent
-  | .defnInfo _, .str parent "_cstage2" => env.constants.contains parent
-  | _, _ => false
+  if !declName.isInternal then
+    false
+  else
+    match info, declName with
+    | .defnInfo val, .str parent "_cstage1"
+    | .defnInfo val, .str parent "_cstage2" =>
+        let isOpaqueHint := match val.hints with | .opaque => true | _ => false
+        let isCompilerUnsafe := val.safety != .safe && reprStr val.safety == "Lean.DefinitionSafety.unsafe"
+        let sameModuleParent :=
+          env.constants.contains parent &&
+          env.getModuleIdxFor? parent == env.getModuleIdxFor? declName
+        isCompilerUnsafe && isOpaqueHint && sameModuleParent
+    | _, _ => false
+
+def isTargetPackageModule (modName : Name) : Bool :=
+  modName == `DentistryTables || modName.getRoot == `DentistryTables
 
 def runAudit : IO Unit := do
   initSearchPath (← findSysroot)
-  let env ← importModules
-    #[{ module := `DentistryTables.Generated }, { module := `DentistryTables.Theorems }]
-    {}
+  let env ← importModules #[{ module := `DentistryTables }] {}
+
+  -- Dynamically discover ALL loaded modules belonging to package `DentistryTables`
+  let discoveredModules : Array Name :=
+    env.header.moduleNames.filter isTargetPackageModule
+
+  if discoveredModules.isEmpty then
+    throw <| IO.userError "[AxiomAudit] FAIL: No DentistryTables modules loaded"
+
+  for reqMod in requiredModules do
+    if !discoveredModules.contains reqMod then
+      throw <| IO.userError s!"[AxiomAudit] FAIL: Required module not loaded: {reqMod}"
 
   let mut targetIdxSet : Std.HashSet Nat := {}
-  for modName in targetModules do
+  for modName in discoveredModules do
     match env.getModuleIdx? modName with
     | some idx => targetIdxSet := targetIdxSet.insert idx.toNat
-    | none => throw <| IO.userError s!"[AxiomAudit] FAIL: Target module not loaded: {modName}"
+    | none => throw <| IO.userError s!"[AxiomAudit] FAIL: Discovered module missing index: {modName}"
 
   let theoremsModIdx ←
     match env.getModuleIdx? `DentistryTables.Theorems with
@@ -97,7 +126,7 @@ def runAudit : IO Unit := do
     throw <| IO.userError s!"[AxiomAudit] FAIL: Expected >= 24 explicit theorems in DentistryTables.Theorems, audited only {explicitTheoremsCount}"
 
   let totalAudited := thmCount + defnCount + opaqueCount + inductCount + ctorCount + recCount
-  IO.println s!"[AxiomAudit] PASS: audited {totalAudited} declarations ({explicitTheoremsCount} explicit theorems in Theorems.lean, {thmCount} total thms, {defnCount} defs, {opaqueCount} opaques, {inductCount} inducts, {ctorCount} ctors, {recCount} recs, {privateDeclCount} _private.* decls) across {targetModules}; 0 custom/non-standard axioms."
+  IO.println s!"[AxiomAudit] PASS: audited {totalAudited} declarations ({explicitTheoremsCount} explicit theorems in Theorems.lean, {thmCount} total thms, {defnCount} defs, {opaqueCount} opaques, {inductCount} inducts, {ctorCount} ctors, {recCount} recs, {privateDeclCount} _private.* decls) across {discoveredModules.toList}; 0 custom/non-standard axioms."
 
 #eval runAudit
 
