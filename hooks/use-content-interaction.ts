@@ -3,7 +3,7 @@
  * Focuses on understanding what content resonates with users
  */
 
-import { useEffect, useRef, useCallback } from 'react'
+import React, { useRef, useCallback } from 'react'
 import { analytics } from '@/lib/analytics-unified'
 import { useIntersectionObserver } from '@/hooks/use-intersection-observer'
 
@@ -17,16 +17,14 @@ export function useContentInteraction(sections: ContentSection[]) {
   const viewedSections = useRef(new Set<string>())
   const interactionCounts = useRef<Record<string, number>>({})
 
-  // Track section visibility
   const trackSectionView = useCallback((sectionId: string) => {
     if (viewedSections.current.has(sectionId)) return
 
-    const section = sections.find(s => s.id === sectionId)
+    const section = sections.find((s) => s.id === sectionId)
     if (!section) return
 
     viewedSections.current.add(sectionId)
 
-    // Only track high-value content sections
     const trackableSections = ['procedure', 'warning', 'cost_table', 'faq', 'video']
     if (trackableSections.includes(section.type)) {
       analytics.track('content_section_viewed', {
@@ -38,17 +36,18 @@ export function useContentInteraction(sections: ContentSection[]) {
     }
   }, [sections])
 
-  // Track meaningful interactions within sections
   const trackSectionInteraction = useCallback((
     sectionId: string,
     interactionType: 'expand' | 'copy' | 'share' | 'print'
   ) => {
-    const section = sections.find(s => s.id === sectionId)
+    const section = sections.find((s) => s.id === sectionId)
     if (!section) return
 
-    // Increment interaction count
     const key = `${sectionId}-${interactionType}`
-    interactionCounts.current[key] = (interactionCounts.current[key] || 0) + 1
+    const prev = Object.prototype.hasOwnProperty.call(interactionCounts.current, key)
+      ? interactionCounts.current[key]
+      : 0
+    interactionCounts.current[key] = prev + 1
 
     analytics.track('content_interaction', {
       section_id: sectionId,
@@ -65,9 +64,6 @@ export function useContentInteraction(sections: ContentSection[]) {
   }
 }
 
-/**
- * Component to wrap content sections for automatic visibility tracking
- */
 interface TrackedSectionProps {
   section: ContentSection
   onView: (sectionId: string) => void
@@ -76,16 +72,16 @@ interface TrackedSectionProps {
 
 export function TrackedSection({ section, onView, children }: TrackedSectionProps) {
   const ref = useRef<HTMLElement>(null)
-  
-  useIntersectionObserver(ref, {
-    threshold: 0.5, // 50% visible
+
+  useIntersectionObserver(ref as React.RefObject<Element>, {
+    threshold: 0.5,
     rootMargin: '0px',
     onIntersect: () => onView(section.id),
   })
 
-  return (
-    <section ref={ref} data-section-id={section.id}>
-      {children}
-    </section>
+  return React.createElement(
+    'section',
+    { ref, 'data-section-id': section.id },
+    children
   )
 }

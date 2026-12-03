@@ -21,7 +21,10 @@ export class CSPManager {
 
     try {
       const settings = await getSettings()
-      this.config = settings.security?.contentSecurity?.csp || this.getDefaultConfig()
+      const defaults = this.getDefaultConfig()
+      this.config = settings.security?.contentSecurity?.csp
+        ? ({ ...defaults, ...settings.security.contentSecurity.csp } as CSPConfig)
+        : defaults
       this.initialized = true
     } catch (error) {
       console.error('Failed to initialize CSP:', error)

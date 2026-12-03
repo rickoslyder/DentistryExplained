@@ -606,7 +606,7 @@ export const MDX_COMPONENTS = {
                 type="number"
                 min={field.min}
                 max={field.max}
-                step={field.step || 1}
+                step={'step' in field ? field.step || 1 : 1}
                 value={inputs[field.name] || ''}
                 onChange={(e) => setInputs(prev => ({
                   ...prev,
@@ -735,7 +735,7 @@ export const MDX_COMPONENTS = {
               <div className="text-right">
                 <p className="font-semibold">{item.cost}</p>
                 {item.nhs !== undefined && (
-                  <Badge variant={item.nhs ? "success" : "secondary"} className="text-xs">
+                  <Badge variant={item.nhs ? "default" : "secondary"} className="text-xs">
                     {item.nhs ? 'NHS' : 'Private'}
                   </Badge>
                 )}

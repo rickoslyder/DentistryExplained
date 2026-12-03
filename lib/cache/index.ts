@@ -22,11 +22,14 @@ export { CacheWarmer, commonWarmingStrategies } from './strategies/cache-warmer'
 
 // Utility exports
 export * from './utils/helpers'
-export { CacheMonitorImpl, AdvancedCacheMonitor } from './utils/monitor'
+export { CacheMonitorImpl, AdvancedCacheMonitor, cacheMonitor } from './utils/monitor'
 
 // Re-export commonly used functions for convenience
 import { cacheManager } from './cache-manager'
 import { cacheInvalidator } from './invalidation/invalidator'
+import { CacheWarmer } from './strategies/cache-warmer'
+
+export const cacheWarmer = new CacheWarmer(cacheManager)
 
 /**
  * Initialize the cache system

@@ -1,5 +1,6 @@
 import { NextRequest } from 'next/server'
 import { ApiErrors } from './api-errors'
+import { SECURITY_LIMITS } from '@/lib/state/security-policy'
 
 interface RateLimitConfig {
   windowMs: number
@@ -19,54 +20,77 @@ interface RateLimitEntry {
   blockedCount: number
 }
 
-// Store for rate limit data
+// Bounded in-memory store for rate limit entries (LRU/expiry evicted)
 const rateLimitStore = new Map<string, RateLimitEntry>()
 
-// Store for monitoring data
 const monitoringData = {
   totalRequests: 0,
   blockedRequests: 0,
   uniqueClients: new Set<string>(),
-  heavyUsers: new Map<string, number>(), // Track users with high request counts
+  heavyUsers: new Map<string, number>(),
   lastCleanup: Date.now(),
 }
 
-// Default key generator
-const defaultKeyGenerator = (req: NextRequest): string => {
-  return req.headers.get('x-forwarded-for') || 
-         req.headers.get('x-real-ip') || 
-         req.headers.get('cf-connecting-ip') || // Cloudflare
-         'anonymous'
-}
-
-// Clean up expired entries
-const cleanupExpiredEntries = () => {
-  const now = Date.now()
-  const oneHourAgo = now - 3600000 // 1 hour
-  
-  if (now - monitoringData.lastCleanup < 300000) { // Clean every 5 minutes
-    return
-  }
-  
-  for (const [key, entry] of rateLimitStore.entries()) {
-    if (entry.resetAt < now) {
-      rateLimitStore.delete(key)
-    }
-  }
-  
-  // Clean up heavy users tracking
-  for (const [key, timestamp] of monitoringData.heavyUsers.entries()) {
-    if (timestamp < oneHourAgo) {
-      monitoringData.heavyUsers.delete(key)
-    }
-  }
-  
-  monitoringData.lastCleanup = now
-}
-
 /**
- * Create a rate limiter with the given configuration
+ * Extracts a bounded, normalized client key (prefers Cloudflare/proxy real IP,
+ * taking the first valid IP token from x-forwarded-for and capping length).
  */
+const defaultKeyGenerator = (req: NextRequest): string => {
+  const cfIp = req.headers.get('cf-connecting-ip')?.trim()
+  if (cfIp && cfIp.length <= 64) return cfIp
+
+  const realIp = req.headers.get('x-real-ip')?.trim()
+  if (realIp && realIp.length <= 64) return realIp
+
+  const forwarded = req.headers.get('x-forwarded-for')
+  if (forwarded) {
+    const first = forwarded.split(',')[0]?.trim()
+    if (first && first.length <= 64) return first
+  }
+
+  return 'anonymous'
+}
+
+function evictIfNeeded(now: number) {
+  // Always clean expired entries when store approaches capacity
+  if (
+    rateLimitStore.size >= SECURITY_LIMITS.maxRateLimitEntries ||
+    now - monitoringData.lastCleanup >= 300_000
+  ) {
+    for (const [key, entry] of rateLimitStore.entries()) {
+      if (entry.resetAt <= now) {
+        rateLimitStore.delete(key)
+      }
+    }
+
+    const oneHourAgo = now - 3_600_000
+    for (const [key, timestamp] of monitoringData.heavyUsers.entries()) {
+      if (timestamp < oneHourAgo) {
+        monitoringData.heavyUsers.delete(key)
+      }
+    }
+
+    monitoringData.lastCleanup = now
+  }
+
+  // Hard FIFO/oldest-entry eviction if still at cap under spoofed-IP flood
+  while (rateLimitStore.size >= SECURITY_LIMITS.maxRateLimitEntries) {
+    const oldestKey = rateLimitStore.keys().next().value
+    if (oldestKey === undefined) break
+    rateLimitStore.delete(oldestKey)
+  }
+
+  if (monitoringData.uniqueClients.size >= SECURITY_LIMITS.maxUniqueClientsTracked) {
+    monitoringData.uniqueClients.clear()
+  }
+
+  while (monitoringData.heavyUsers.size >= SECURITY_LIMITS.maxRateLimitEntries) {
+    const oldestKey = monitoringData.heavyUsers.keys().next().value
+    if (oldestKey === undefined) break
+    monitoringData.heavyUsers.delete(oldestKey)
+  }
+}
+
 export function createRateLimiter(config: RateLimitConfig) {
   const {
     windowMs,
@@ -80,19 +104,15 @@ export function createRateLimiter(config: RateLimitConfig) {
   return async (req: NextRequest, next: () => Promise<any>) => {
     const key = keyGenerator(req)
     const now = Date.now()
-    
-    // Track unique clients
+
+    evictIfNeeded(now)
+
     monitoringData.uniqueClients.add(key)
     monitoringData.totalRequests++
-    
-    // Clean up periodically
-    cleanupExpiredEntries()
-    
-    // Get or create rate limit entry
+
     let entry = rateLimitStore.get(key)
-    
+
     if (!entry || entry.resetAt <= now) {
-      // Create new entry
       entry = {
         count: 1,
         resetAt: now + windowMs,
@@ -100,105 +120,92 @@ export function createRateLimiter(config: RateLimitConfig) {
         lastRequestAt: now,
         blockedCount: 0,
       }
+      rateLimitStore.delete(key)
       rateLimitStore.set(key, entry)
     } else {
-      // Update existing entry
       entry.count++
       entry.lastRequestAt = now
-      
-      // Check if limit exceeded
+      // Refresh Map insertion order for LRU eviction
+      rateLimitStore.delete(key)
+      rateLimitStore.set(key, entry)
+
       if (entry.count > maxRequests) {
         entry.blockedCount++
         monitoringData.blockedRequests++
-        
-        // Track heavy users
+
         if (entry.blockedCount > 5) {
           monitoringData.heavyUsers.set(key, now)
         }
-        
-        // Call limit reached handler if provided
+
         if (onLimitReached) {
           onLimitReached(req, key)
         }
-        
-        const retryAfter = Math.ceil((entry.resetAt - now) / 1000)
+
+        const retryAfter = Math.max(1, Math.ceil((entry.resetAt - now) / 1000))
         return ApiErrors.rateLimit(retryAfter)
       }
     }
-    
+
     try {
-      // Execute the handler
       const response = await next()
-      
-      // Skip counting successful requests if configured
-      if (skipSuccessfulRequests && response.status < 400) {
-        entry.count--
+
+      if (skipSuccessfulRequests && response?.status < 400) {
+        entry.count = Math.max(0, entry.count - 1)
       }
-      
+
       return response
     } catch (error) {
-      // Skip counting failed requests if configured
       if (skipFailedRequests) {
-        entry.count--
+        entry.count = Math.max(0, entry.count - 1)
       }
       throw error
     }
   }
 }
 
-/**
- * Global rate limiter instances for different use cases
- */
 export const rateLimiters = {
-  // General API rate limit
   api: createRateLimiter({
-    windowMs: 60000, // 1 minute
+    windowMs: 60000,
     maxRequests: 60,
     onLimitReached: (req, key) => {
       console.warn(`Rate limit reached for ${key} on ${req.url}`)
-    }
+    },
   }),
-  
-  // Stricter limit for auth endpoints
+
   auth: createRateLimiter({
-    windowMs: 900000, // 15 minutes
+    windowMs: 900000,
     maxRequests: 5,
-    skipSuccessfulRequests: true, // Only count failed attempts
-    onLimitReached: (req, key) => {
+    skipSuccessfulRequests: true,
+    onLimitReached: (_req, key) => {
       console.error(`Auth rate limit reached for ${key}`)
-    }
+    },
   }),
-  
-  // Search endpoint limit
+
   search: createRateLimiter({
-    windowMs: 60000, // 1 minute
+    windowMs: 60000,
     maxRequests: 30,
   }),
-  
-  // AI chat limit
+
   chat: createRateLimiter({
-    windowMs: 60000, // 1 minute
-    maxRequests: 30, // Increased from 10 to 30 for better UX
-    onLimitReached: (req, key) => {
+    windowMs: 60000,
+    maxRequests: 30,
+    onLimitReached: (_req, key) => {
       console.warn(`Chat rate limit reached for ${key}`)
-    }
+    },
   }),
-  
-  // File upload limit
+
   upload: createRateLimiter({
-    windowMs: 3600000, // 1 hour
+    windowMs: 3600000,
     maxRequests: 20,
   }),
 }
 
-/**
- * Get rate limit statistics
- */
 export function getRateLimitStats() {
   const now = Date.now()
-  const activeEntries = Array.from(rateLimitStore.entries())
-    .filter(([_, entry]) => entry.resetAt > now)
-  
+  const activeEntries = Array.from(rateLimitStore.entries()).filter(
+    ([, entry]) => entry.resetAt > now
+  )
+
   const topOffenders = Array.from(activeEntries)
     .sort((a, b) => b[1].blockedCount - a[1].blockedCount)
     .slice(0, 10)
@@ -209,34 +216,30 @@ export function getRateLimitStats() {
       firstRequest: new Date(entry.firstRequestAt).toISOString(),
       lastRequest: new Date(entry.lastRequestAt).toISOString(),
     }))
-  
+
   return {
     totalRequests: monitoringData.totalRequests,
     blockedRequests: monitoringData.blockedRequests,
-    blockRate: monitoringData.totalRequests > 0 
-      ? (monitoringData.blockedRequests / monitoringData.totalRequests * 100).toFixed(2) + '%'
-      : '0%',
+    blockRate:
+      monitoringData.totalRequests > 0
+        ? ((monitoringData.blockedRequests / monitoringData.totalRequests) * 100).toFixed(2) + '%'
+        : '0%',
     uniqueClients: monitoringData.uniqueClients.size,
     activeEntries: activeEntries.length,
     heavyUsers: monitoringData.heavyUsers.size,
     topOffenders,
     memoryUsage: {
       entries: rateLimitStore.size,
-      estimatedMB: (rateLimitStore.size * 0.001).toFixed(2), // Rough estimate
-    }
+      maxEntries: SECURITY_LIMITS.maxRateLimitEntries,
+      estimatedMB: (rateLimitStore.size * 0.001).toFixed(2),
+    },
   }
 }
 
-/**
- * Reset rate limit for a specific key
- */
 export function resetRateLimit(key: string) {
   rateLimitStore.delete(key)
 }
 
-/**
- * Clear all rate limit data
- */
 export function clearAllRateLimits() {
   rateLimitStore.clear()
   monitoringData.totalRequests = 0
@@ -245,9 +248,6 @@ export function clearAllRateLimits() {
   monitoringData.heavyUsers.clear()
 }
 
-/**
- * Express-style middleware wrapper
- */
 export function withRateLimit(
   windowMs: number = 60000,
   maxRequests: number = 60,
@@ -256,9 +256,9 @@ export function withRateLimit(
   const limiter = createRateLimiter({
     windowMs,
     maxRequests,
-    ...options
+    ...options,
   })
-  
+
   return <T extends (...args: any[]) => any>(handler: T): T => {
     return (async (...args: Parameters<T>) => {
       const request = args[0] as NextRequest

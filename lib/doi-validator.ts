@@ -45,7 +45,10 @@ export async function fetchDOIMetadata(doi: string): Promise<MedicalReference | 
   }
 
   try {
-    const response = await fetch(`https://api.crossref.org/works/${doi}`, {
+    const { safeFetch } = await import('@/lib/primitives/http-safe')
+    const response = await safeFetch(`https://api.crossref.org/works/${encodeURIComponent(doi)}`, {
+      allowedHosts: ['api.crossref.org'],
+      timeoutMs: 8000,
       headers: {
         'Accept': 'application/json',
       }
@@ -197,10 +200,19 @@ export function generateBibTeX(ref: MedicalReference): string {
 
 // Search PubMed by PMID
 export async function fetchPubMedMetadata(pmid: string): Promise<MedicalReference | null> {
+  const cleanPmid = typeof pmid === 'string' ? pmid.trim() : ''
+  if (!/^\d{1,12}$/.test(cleanPmid)) {
+    return null
+  }
   try {
+    const { safeFetch } = await import('@/lib/primitives/http-safe')
     // First, get the summary
-    const summaryResponse = await fetch(
-      `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi?db=pubmed&id=${pmid}&retmode=json`
+    const summaryResponse = await safeFetch(
+      `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi?db=pubmed&id=${cleanPmid}&retmode=json`,
+      {
+        allowedHosts: ['eutils.ncbi.nlm.nih.gov'],
+        timeoutMs: 8000,
+      }
     )
     
     if (!summaryResponse.ok) {

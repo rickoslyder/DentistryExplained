@@ -75,11 +75,12 @@ export class SecuritySystem {
         try {
           await applyRateLimitRules(req)
         } catch (error) {
-          if (error.code === 'RATE_LIMIT_EXCEEDED') {
-            return new NextResponse(error.message, {
+          const secErr = error as { code?: string; message?: string; details?: { retryAfter?: number } }
+          if (secErr?.code === 'RATE_LIMIT_EXCEEDED') {
+            return new NextResponse(secErr.message || 'Rate limit exceeded', {
               status: 429,
               headers: {
-                'Retry-After': error.details?.retryAfter?.toString() || '60'
+                'Retry-After': secErr.details?.retryAfter?.toString() || '60'
               }
             })
           }

@@ -239,7 +239,7 @@ export async function generateAIResponse(
     }
     
     // Add glossary context if available
-    if (userContext.glossaryContext) {
+    if (userContext?.glossaryContext) {
       const { term, definition, pronunciation, example, relatedTerms, category } = userContext.glossaryContext
       messages.push({
         role: "system",
@@ -379,7 +379,7 @@ Provide additional context, examples, and explanations to help the user understa
     // Log to monitoring service if available
     if (typeof window !== 'undefined' && window.gtag) {
       window.gtag('event', 'exception', {
-        description: `LiteLLM API Error: ${error.message}`,
+        description: `LiteLLM API Error: ${error instanceof Error ? error.message : String(error)}`,
         fatal: false,
       })
     }

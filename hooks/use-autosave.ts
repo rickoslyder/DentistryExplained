@@ -16,12 +16,12 @@ interface AutosaveData {
   featured_image?: string | null
   reading_time?: number
   difficulty_level?: string
-  metadata?: Record<string, any>
+  metadata?: Record<string, unknown>
 }
 
 interface UseAutosaveOptions {
   enabled?: boolean
-  delay?: number // milliseconds
+  delay?: number
   onSave?: (draftId: string) => void
   onError?: (error: Error) => void
 }
@@ -32,7 +32,7 @@ export function useAutosave(
 ) {
   const {
     enabled = true,
-    delay = 3000, // 3 seconds default
+    delay = 3000,
     onSave,
     onError,
   } = options
@@ -40,88 +40,139 @@ export function useAutosave(
   const [isSaving, setIsSaving] = useState(false)
   const [lastSaved, setLastSaved] = useState<Date | null>(null)
   const [draftId, setDraftId] = useState<string | null>(null)
-  const lastSavedDataRef = useRef<string>('')
-  const saveTimeoutRef = useRef<NodeJS.Timeout>()
+  const [draftVersion, setDraftVersion] = useState<number>(0)
 
-  // Debounce the data to avoid too frequent saves
+  const lastSavedDataRef = useRef<string>('')
+  const draftVersionRef = useRef<number>(0)
+  const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const abortControllerRef = useRef<AbortController | null>(null)
+  const requestSeqRef = useRef<number>(0)
+  const mountedRef = useRef<boolean>(true)
+
   const [debouncedData] = useDebounce(data, delay)
 
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      if (saveTimeoutRef.current) {
+        clearTimeout(saveTimeoutRef.current)
+      }
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort()
+      }
+    }
+  }, [])
+
   const save = useCallback(async (dataToSave: AutosaveData) => {
-    // Check if data has actually changed
     const dataString = JSON.stringify(dataToSave)
     if (dataString === lastSavedDataRef.current) {
       return
     }
 
-    setIsSaving(true)
-    
+    // Abort any superseded in-flight autosave request
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort()
+    }
+
+    const controller = new AbortController()
+    abortControllerRef.current = controller
+    const seq = ++requestSeqRef.current
+
+    if (mountedRef.current) {
+      setIsSaving(true)
+    }
+
     try {
       const response = await fetch('/api/admin/articles/autosave', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify(dataToSave),
+        body: JSON.stringify({
+          ...dataToSave,
+          expectedVersion: draftVersionRef.current,
+        }),
+        signal: controller.signal,
       })
 
+      if (!mountedRef.current || seq !== requestSeqRef.current) {
+        return
+      }
+
       if (!response.ok) {
-        throw new Error('Failed to autosave')
+        const errPayload = await response.json().catch(() => ({}))
+        if (response.status === 409 && typeof errPayload.currentVersion === 'number') {
+          draftVersionRef.current = errPayload.currentVersion
+          setDraftVersion(errPayload.currentVersion)
+        }
+        throw new Error(errPayload.error || 'Failed to autosave')
       }
 
       const result = await response.json()
-      
+      if (!mountedRef.current || seq !== requestSeqRef.current) {
+        return
+      }
+
+      if (typeof result.draftVersion === 'number') {
+        draftVersionRef.current = result.draftVersion
+        setDraftVersion(result.draftVersion)
+      }
       setDraftId(result.draftId)
       setLastSaved(new Date())
       lastSavedDataRef.current = dataString
-      
+
       if (onSave) {
         onSave(result.draftId)
       }
-      
-      // Show subtle feedback
+
       toast.success('Draft saved', {
         duration: 2000,
         position: 'bottom-right',
       })
     } catch (error) {
-      console.error('Autosave error:', error)
-      
-      if (onError) {
-        onError(error as Error)
+      if (error instanceof Error && error.name === 'AbortError') {
+        return
       }
-      
+      if (!mountedRef.current || seq !== requestSeqRef.current) {
+        return
+      }
+
+      console.error('Autosave error:', error)
+      if (onError) {
+        onError(error instanceof Error ? error : new Error('Failed to autosave'))
+      }
+
       toast.error('Failed to save draft', {
         duration: 3000,
         position: 'bottom-right',
       })
     } finally {
-      setIsSaving(false)
+      if (mountedRef.current && seq === requestSeqRef.current) {
+        setIsSaving(false)
+      }
     }
   }, [onSave, onError])
 
-  // Manual save function
   const saveNow = useCallback(() => {
     if (saveTimeoutRef.current) {
       clearTimeout(saveTimeoutRef.current)
     }
-    save(data)
+    void save(data)
   }, [data, save])
 
-  // Auto-save effect
   useEffect(() => {
     if (!enabled || !debouncedData.content) {
       return
     }
 
-    // Clear any existing timeout
     if (saveTimeoutRef.current) {
       clearTimeout(saveTimeoutRef.current)
     }
 
-    // Set new timeout for save
     saveTimeoutRef.current = setTimeout(() => {
-      save(debouncedData)
-    }, 100) // Small delay after debounce
+      void save(debouncedData)
+    }, 100)
 
     return () => {
       if (saveTimeoutRef.current) {
@@ -130,33 +181,43 @@ export function useAutosave(
     }
   }, [debouncedData, enabled, save])
 
-  // Load existing draft on mount
   useEffect(() => {
     if (!data.articleId) return
 
+    const controller = new AbortController()
     const loadDraft = async () => {
       try {
-        const response = await fetch(`/api/admin/articles/autosave?articleId=${data.articleId}`)
-        if (response.ok) {
-          const { draft } = await response.json()
-          if (draft) {
-            setDraftId(draft.id)
+        const response = await fetch(
+          `/api/admin/articles/autosave?articleId=${encodeURIComponent(data.articleId!)}`,
+          { signal: controller.signal }
+        )
+        if (!response.ok || controller.signal.aborted || !mountedRef.current) return
+        const { draft } = await response.json()
+        if (draft && !controller.signal.aborted && mountedRef.current) {
+          setDraftId(draft.id)
+          if (typeof draft.draft_version === 'number') {
+            draftVersionRef.current = draft.draft_version
+            setDraftVersion(draft.draft_version)
+          }
+          if (draft.updated_at) {
             setLastSaved(new Date(draft.updated_at))
-            // You might want to return the draft data to populate the form
           }
         }
       } catch (error) {
+        if (error instanceof Error && error.name === 'AbortError') return
         console.error('Failed to load draft:', error)
       }
     }
 
-    loadDraft()
+    void loadDraft()
+    return () => controller.abort()
   }, [data.articleId])
 
   return {
     isSaving,
     lastSaved,
     draftId,
+    draftVersion,
     saveNow,
   }
 }

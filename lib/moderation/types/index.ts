@@ -3,13 +3,15 @@
  */
 
 // Content Types
-export type ContentType = 'comment' | 'chat_message' | 'article' | 'review' | 'profile' | 'practice_listing'
+export type ContentType = 'comment' | 'chat_message' | 'article' | 'review' | 'profile' | 'practice_listing' | 'question' | 'answer'
 
 export interface ContentItem {
   id: string
   type: ContentType
   content: string
   metadata?: Record<string, any>
+  source?: string
+  context?: Record<string, any>
   authorId: string
   authorName?: string
   createdAt: Date
@@ -19,12 +21,12 @@ export interface ContentItem {
 
 // Moderation Results
 export interface ModerationResult {
-  id: string
+  id?: string
   contentId: string
   contentType: ContentType
   status: ModerationStatus
   severity: ModerationSeverity
-  categories: ModerationCategory[]
+  categories?: ModerationCategory[]
   scores: ModerationScores
   flags: ModerationFlag[]
   aiProvider?: string
@@ -34,6 +36,12 @@ export interface ModerationResult {
   reviewedAt?: Date
   decision?: ModerationDecision
   notes?: string
+  passed?: boolean
+  reason?: string
+  suggestedAction?: ModerationAction
+  editSuggestions?: string[]
+  workflowAction?: WorkflowAction | string
+  autoApproved?: boolean
 }
 
 export type ModerationStatus = 
@@ -60,10 +68,13 @@ export interface ModerationScores {
   threat?: number
   insult?: number
   identityAttack?: number
+  profanity?: number
+  sexually_explicit?: number
   spam?: number
   medicalMisinformation?: number
   inappropriate?: number
   overall: number
+  [key: string]: number | undefined
 }
 
 export interface ModerationFlag {
@@ -87,6 +98,99 @@ export type FlagType =
   | 'illegal_content'
   | 'copyright'
   | 'off_topic'
+  | 'error'
+  | 'pattern'
+  | 'profanity'
+  | 'link'
+
+export type ModerationAction = 
+  | 'approve'
+  | 'reject'
+  | 'flag'
+  | 'edit'
+  | 'hide'
+  | 'delete'
+  | 'warn'
+  | 'ban'
+  | 'escalate'
+  | 'require_edit'
+  | 'review'
+  | 'shadowban'
+
+export type ReviewStatus = 'pending' | 'in_review' | 'completed' | 'escalated' | 'approved' | 'rejected' | 'reviewed'
+export type ReviewAction = 'approve' | 'reject' | 'edit' | 'warn' | 'ban' | 'shadowban'
+export interface ReviewItem {
+  id: string
+  contentId: string
+  contentType: ContentType
+  content: string | ContentItem
+  authorId: string
+  moderationResult: ModerationResult
+  priority: number | 'low' | 'medium' | 'high' | 'urgent' | 'critical'
+  assignedTo?: string | null
+  status: ReviewStatus
+  createdAt: Date | string
+  updatedAt?: Date | string | null
+  claimedAt?: Date | string | null
+  completedAt?: Date | string | null
+  reviewedAt?: Date | string | null
+  reviewedBy?: string | null
+  reviewerId?: string | null
+  decision?: any
+  notes?: string | null
+  reviewNotes?: string | null
+  escalatedTo?: string | null
+  escalationReason?: string | null
+  tags?: string[]
+  metadata?: Record<string, any>
+  context?: any
+}
+
+export type WorkflowAction =
+  | 'none'
+  | 'approve'
+  | 'reject'
+  | 'flag'
+  | 'queue_review'
+  | 'queue_for_review'
+  | 'auto_approve'
+  | 'auto_reject'
+  | 'require_edit'
+  | 'escalate'
+  | 'warn_user'
+  | 'suspend_user'
+  | 'ban_user'
+  | 'shadowban_user'
+  | 'shadow_ban'
+  | 'notify_admin'
+
+export interface WorkflowRule {
+  id: string
+  name: string
+  description?: string
+  enabled: boolean
+  priority: number
+  autoApprove?: boolean
+  confidenceThreshold?: number
+  conditions: {
+    contentTypes?: ContentType[]
+    userTypes?: string[]
+    minConfidence?: number
+    flagTypes?: FlagType[]
+    severityLevels?: ModerationSeverity[]
+    userReputation?: { min?: number; max?: number }
+    [key: string]: any
+  }
+  actions: {
+    primary: WorkflowAction
+    secondary?: WorkflowAction[]
+    notify?: string[]
+    requireReason?: boolean
+    escalationLevel?: number
+    [key: string]: any
+  }
+  metadata?: Record<string, any>
+}
 
 export interface ModerationDecision {
   action: ModerationAction
@@ -95,17 +199,6 @@ export interface ModerationDecision {
   timestamp: Date
   autoAction: boolean
 }
-
-export type ModerationAction = 
-  | 'approve'
-  | 'reject'
-  | 'edit'
-  | 'hide'
-  | 'delete'
-  | 'warn'
-  | 'ban'
-  | 'escalate'
-  | 'require_edit'
 
 // Moderation Rules
 export interface ModerationRule {

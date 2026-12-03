@@ -3,42 +3,93 @@
  */
 
 import { CacheMonitor, CacheStats } from '../types'
+import { safeFetch } from '@/lib/primitives/http-safe'
+
+export interface CacheOperationMetric {
+  operation: string
+  provider?: string
+  duration: number
+  timestamp: number
+}
+
+export interface CacheErrorMetric {
+  error: string
+  operation: string
+  provider?: string
+  timestamp: number
+}
+
+export interface CacheDetailedMetrics {
+  operations: CacheOperationMetric[]
+  errors: CacheErrorMetric[]
+  performance: CacheStats
+}
 
 export class CacheMonitorImpl implements CacheMonitor {
   private stats: CacheStats
   private startTime: number
+  private operations: CacheOperationMetric[] = []
+  private errorLog: CacheErrorMetric[] = []
+  private readonly maxLogEntries = 500
 
   constructor() {
     this.startTime = Date.now()
     this.stats = this.createEmptyStats()
   }
 
-  recordHit(key: string, responseTime: number): void {
+  private pushOp(operation: string, duration: number): void {
+    this.operations.push({ operation, duration, timestamp: Date.now() })
+    if (this.operations.length > this.maxLogEntries) {
+      this.operations.shift()
+    }
+  }
+
+  recordHit(_key: string, responseTime: number): void {
     this.stats.hits++
     this.updateAvgResponseTime(responseTime)
     this.updateHitRate()
+    this.pushOp('hit', responseTime)
   }
 
-  recordMiss(key: string, responseTime: number): void {
+  recordMiss(_key: string, responseTime: number): void {
     this.stats.misses++
     this.updateAvgResponseTime(responseTime)
     this.updateHitRate()
+    this.pushOp('miss', responseTime)
   }
 
-  recordSet(key: string, size: number, responseTime: number): void {
+  recordSet(_key: string, size: number, responseTime: number): void {
     this.stats.sets++
     this.stats.size += size
     this.updateAvgResponseTime(responseTime)
+    this.pushOp('set', responseTime)
   }
 
-  recordDelete(key: string, responseTime: number): void {
+  recordDelete(_key: string, responseTime: number): void {
     this.stats.deletes++
     this.updateAvgResponseTime(responseTime)
+    this.pushOp('delete', responseTime)
   }
 
   recordError(error: Error, operation: string): void {
     this.stats.errors++
     this.stats.lastError = `${operation}: ${error.message}`
+    this.errorLog.push({
+      error: error.message,
+      operation,
+      timestamp: Date.now(),
+    })
+    if (this.errorLog.length > this.maxLogEntries) {
+      this.errorLog.shift()
+    }
+  }
+
+  async getMetrics(): Promise<CacheDetailedMetrics> {
+    return {
+      operations: [...this.operations],
+      errors: [...this.errorLog],
+      performance: this.getStats(),
+    }
   }
 
   getStats(): CacheStats {
@@ -51,6 +102,8 @@ export class CacheMonitorImpl implements CacheMonitor {
   reset(): void {
     this.startTime = Date.now()
     this.stats = this.createEmptyStats()
+    this.operations = []
+    this.errorLog = []
   }
 
   private createEmptyStats(): CacheStats {
@@ -162,6 +215,9 @@ export class AdvancedCacheMonitor extends CacheMonitorImpl {
     this.flushInterval = setInterval(() => {
       this.flush().catch(console.error)
     }, intervalMs)
+    if (typeof this.flushInterval.unref === 'function') {
+      this.flushInterval.unref()
+    }
   }
 
   async flush(): Promise<void> {
@@ -173,8 +229,8 @@ export class AdvancedCacheMonitor extends CacheMonitorImpl {
     this.metricsBuffer = []
 
     try {
-      // Send metrics to endpoint
-      await fetch(this.metricsEndpoint, {
+      // Send metrics to endpoint with SSRF defense
+      await safeFetch(this.metricsEndpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ metrics })

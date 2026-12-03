@@ -167,7 +167,7 @@ export class RequestValidator {
           }
         }
       } catch (error) {
-        errors.push(`Validation error: ${error.message}`)
+        errors.push(`Validation error: ${error instanceof Error ? error.message : String(error)}`)
       }
     }
 

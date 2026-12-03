@@ -69,6 +69,7 @@ export async function withAnalytics(
  */
 export function withAnalyticsTracking(middleware: any) {
   return async (request: NextRequest, context: any) => {
-    return withAnalytics(middleware)(request, context);
+    const wrapped = withAnalytics(middleware) as unknown as (req: NextRequest, ctx: any) => Promise<NextResponse>
+    return wrapped(request, context);
   };
 }

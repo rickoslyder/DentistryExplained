@@ -77,7 +77,7 @@ async function checkEndpointPerformance(endpoint: { name: string; url: string })
       headers: {
         'User-Agent': 'DentistryExplained-Monitor/1.0',
       },
-      timeout: 10000, // 10 second timeout
+      signal: AbortSignal.timeout(10000), // 10 second timeout
     })
 
     statusCode = response.status

@@ -442,19 +442,20 @@ export function createGA4Client(): GA4Client | null {
   }
 
   // Check if we have service account credentials
-  let credentials;
+  let credentials: { client_email: string; private_key: string; [key: string]: any } | undefined;
   if (process.env.GA4_SERVICE_ACCOUNT_KEY) {
     try {
-      credentials = JSON.parse(process.env.GA4_SERVICE_ACCOUNT_KEY);
+      const parsed = JSON.parse(process.env.GA4_SERVICE_ACCOUNT_KEY) as Record<string, any>;
       
       // Validate required fields
       const requiredFields = ['type', 'project_id', 'private_key', 'client_email'];
-      const missingFields = requiredFields.filter(field => !credentials[field]);
+      const missingFields = requiredFields.filter(field => !parsed?.[field]);
       
       if (missingFields.length > 0) {
         console.error('GA4_SERVICE_ACCOUNT_KEY missing required fields:', missingFields);
         return null;
       }
+      credentials = parsed as { client_email: string; private_key: string; [key: string]: any };
     } catch (error) {
       console.error('Failed to parse GA4_SERVICE_ACCOUNT_KEY:', error);
       return null;

@@ -290,7 +290,7 @@ export class PatternMatcher {
       return {
         valid: false,
         matches: [],
-        error: error.message
+        error: error instanceof Error ? error.message : String(error)
       }
     }
   }

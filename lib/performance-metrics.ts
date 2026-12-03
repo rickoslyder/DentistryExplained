@@ -208,9 +208,12 @@ class PerformanceMetricsCollector {
     this.metricsQueue = []
 
     // Send to analytics
-    analytics.track('performance_metrics', {
-      metrics,
-      count: metrics.length,
+    analytics.track({
+      name: 'performance_metrics',
+      properties: {
+        metrics,
+        count: metrics.length,
+      },
     })
 
     // Also send to server for aggregation

@@ -57,7 +57,8 @@ export function useBookmarks() {
       }
     } catch (error) {
       // Only log errors that aren't auth-related
-      if (!error.message?.includes('401')) {
+      const msg = error instanceof Error ? error.message : String(error)
+      if (!msg.includes('401')) {
         console.error("Error fetching bookmarks:", error)
         toast.error("Failed to load bookmarks")
       }

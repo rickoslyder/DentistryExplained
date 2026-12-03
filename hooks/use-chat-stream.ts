@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useCallback, useRef } from 'react'
+import { useState, useCallback, useRef, useEffect } from 'react'
 import { useUser } from '@clerk/nextjs'
 import { toast } from 'sonner'
 import { analytics } from '@/lib/analytics-enhanced'
@@ -31,6 +31,14 @@ export function useChatStream(options: UseChatStreamOptions = {}) {
   const [isLoading, setIsLoading] = useState(false)
   const [sessionId, setSessionId] = useState<string | null>(null)
   const abortControllerRef = useRef<AbortController | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort()
+      }
+    }
+  }, [])
 
   const sendMessage = useCallback(async (content: string, useStreaming = true) => {
     if (!content.trim() || isLoading) return
@@ -197,8 +205,9 @@ export function useChatStream(options: UseChatStreamOptions = {}) {
     } catch (error) {
       // Remove the empty assistant message on error
       setMessages(prev => prev.filter(msg => msg.id !== assistantMessageId))
+      const err = error instanceof Error ? error : new Error(String(error))
       
-      if (error.name === 'AbortError') {
+      if (err.name === 'AbortError') {
         console.log('Chat request was cancelled')
         analytics.track('chat_request_cancelled', {
           session_id: sessionId,
@@ -206,12 +215,12 @@ export function useChatStream(options: UseChatStreamOptions = {}) {
       } else {
         console.error('Chat error:', error)
         toast.error('Failed to send message. Please try again.')
-        options.onError?.(error as Error)
+        options.onError?.(err)
         
         // Track chat error
         analytics.track('chat_error', {
-          error_message: error.message || 'Unknown error',
-          error_type: error.name || 'UnknownError',
+          error_message: err.message || 'Unknown error',
+          error_type: err.name || 'UnknownError',
           session_id: sessionId,
         })
       }

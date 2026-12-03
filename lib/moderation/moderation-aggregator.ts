@@ -50,7 +50,7 @@ export class ModerationAggregator {
         linkResult
       ] = await Promise.all([
         ToxicityDetector.analyze(content),
-        SpamClassifier.classify(content.content),
+        SpamClassifier.classify(content),
         ContentAnalyzer.analyze(content),
         WordFilter.check(content.content),
         PatternMatcher.match(content.content),
@@ -71,9 +71,9 @@ export class ModerationAggregator {
         scores.spam = spamResult.confidence
         flags.push({
           type: 'spam',
-          reason: spamResult.reason || 'Content appears to be spam',
+          reason: (spamResult as any).reason || 'Content appears to be spam',
           confidence: spamResult.confidence,
-          details: spamResult.factors
+          details: (spamResult as any).factors || spamResult.flags
         })
       }
 
@@ -115,26 +115,30 @@ export class ModerationAggregator {
 
       // Build result
       const result: ModerationResult = {
+        contentId: content.id,
+        contentType: content.type,
+        status: flags.length === 0 ? 'approved' : 'flagged',
+        timestamp: new Date(),
         passed: flags.length === 0 || (confidence < 0.5 && trustBonus > 0.3),
         confidence,
         severity,
         flags,
-        scores,
+        scores: { ...scores, overall: confidence },
         suggestedAction,
         reason: this.generateReason(flags),
-        processingTime: Date.now() - startTime,
-        metadata: {
-          userReputation: userRep.level,
-          trustBonus,
-          checksPerformed: [
-            'toxicity',
-            'spam',
-            'content_analysis',
-            'word_filter',
-            'pattern_matcher',
-            'link_validator'
-          ]
-        }
+      }
+      ;(result as any).processingTime = Date.now() - startTime
+      ;(result as any).metadata = {
+        userReputation: userRep.level,
+        trustBonus,
+        checksPerformed: [
+          'toxicity',
+          'spam',
+          'content_analysis',
+          'word_filter',
+          'pattern_matcher',
+          'link_validator'
+        ]
       }
 
       // Generate edit suggestions if needed
@@ -165,6 +169,10 @@ export class ModerationAggregator {
       
       // Return safe default on error
       return {
+        contentId: content.id,
+        contentType: content.type,
+        status: 'requires_review',
+        timestamp: new Date(),
         passed: false,
         confidence: 0,
         severity: 'medium',
@@ -172,12 +180,11 @@ export class ModerationAggregator {
           type: 'error',
           reason: 'Moderation system error',
           confidence: 1,
-          details: { error: error.message }
+          details: { error: error instanceof Error ? error.message : String(error) }
         }],
-        scores: {},
+        scores: { overall: 0 },
         suggestedAction: 'review',
         reason: 'Content requires manual review due to system error',
-        processingTime: Date.now() - startTime
       }
     }
   }
