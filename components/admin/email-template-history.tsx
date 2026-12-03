@@ -161,7 +161,7 @@ export function EmailTemplateHistory({
               </div>
             )}
 
-            {showDiff ? (
+            {showDiff && selectedVersion ? (
               <div className="space-y-4">
                 <div>
                   <h4 className="font-medium mb-2">Subject Line</h4>

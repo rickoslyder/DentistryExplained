@@ -227,9 +227,9 @@ export function SearchResultsDisplay({
 
 function generatePaginationNumbers(currentPage: number, totalPages: number): (number | string)[] {
   const delta = 2
-  const range = []
-  const rangeWithDots = []
-  let l
+  const range: number[] = []
+  const rangeWithDots: (number | string)[] = []
+  let l: number | undefined
 
   for (let i = 1; i <= totalPages; i++) {
     if (i === 1 || i === totalPages || (i >= currentPage - delta && i <= currentPage + delta)) {

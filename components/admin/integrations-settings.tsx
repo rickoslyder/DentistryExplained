@@ -29,7 +29,8 @@ import {
   AlertTriangle,
   Info,
   ExternalLink,
-  Key
+  Key,
+  X
 } from 'lucide-react'
 import { toast } from 'sonner'
 

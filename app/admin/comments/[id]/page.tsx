@@ -18,9 +18,9 @@ import {
 } from 'lucide-react'
 
 interface PageProps {
-  params: {
+  params: Promise<{
     id: string
-  }
+  }>
 }
 
 async function getComment(id: string) {
@@ -113,7 +113,8 @@ async function getComment(id: string) {
   }
 }
 
-export default async function CommentDetailsPage({ params }: PageProps) {
+export default async function CommentDetailsPage({ params: paramsPromise }: PageProps) {
+  const params = await paramsPromise
   const comment = await getComment(params.id)
   
   if (!comment) {

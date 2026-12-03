@@ -12,10 +12,11 @@ import Link from 'next/link'
 import { MDXRenderer } from '@/components/mdx/mdx-renderer'
 
 export default async function VersionPreviewPage({
-  params,
+  params: paramsPromise,
 }: {
-  params: { id: string; versionId: string }
+  params: Promise<{ id: string; versionId: string }>
 }) {
+  const params = await paramsPromise
   const user = await currentUser()
   if (!user) redirect('/sign-in')
 
@@ -157,7 +158,17 @@ export default async function VersionPreviewPage({
         </CardHeader>
         <CardContent>
           <div className="prose prose-lg max-w-none">
-            <MDXRenderer content={version.content} />
+            <MDXRenderer
+              content={version.content}
+              frontmatter={{
+                title: version.title || 'Preview',
+                excerpt: version.excerpt || '',
+                category: version.category?.name || 'General',
+                tags: version.tags || [],
+              }}
+              slug={version.slug || 'preview'}
+              readTime={Math.max(1, Math.ceil(String(version.content || '').split(/\s+/).length / 200))}
+            />
           </div>
         </CardContent>
       </Card>

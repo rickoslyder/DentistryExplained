@@ -24,6 +24,7 @@ import {
   BookOpen
 } from 'lucide-react'
 import { format } from 'date-fns'
+import { validateSafeLinkUrl } from '@/lib/primitives/sanitize'
 
 interface ResearchResult {
   report: string
@@ -302,8 +303,8 @@ ${result.sources.map((source, index) =>
 
               <TabsContent value="report" className="space-y-4">
                 <ScrollArea className="h-[600px] w-full rounded-md border p-4">
-                  <div className="prose prose-sm max-w-none">
-                    <div dangerouslySetInnerHTML={{ __html: result.report.replace(/\n/g, '<br />') }} />
+                  <div className="prose prose-sm max-w-none whitespace-pre-wrap">
+                    {result.report}
                   </div>
                 </ScrollArea>
               </TabsContent>
@@ -311,21 +312,26 @@ ${result.sources.map((source, index) =>
               <TabsContent value="sources" className="space-y-4">
                 <ScrollArea className="h-[600px] w-full">
                   <div className="space-y-4">
-                    {result.sources.map((source, index) => (
-                      <Card key={index} className="p-4">
-                        <h4 className="font-medium mb-2">{source.title}</h4>
-                        <p className="text-sm text-muted-foreground mb-2">{source.snippet}</p>
-                        <a
-                          href={source.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-sm text-primary hover:underline inline-flex items-center gap-1"
-                        >
-                          View source
-                          <ExternalLink className="w-3 h-3" />
-                        </a>
-                      </Card>
-                    ))}
+                    {result.sources.map((source, index) => {
+                      const safeUrl = validateSafeLinkUrl(source.url)
+                      return (
+                        <Card key={index} className="p-4">
+                          <h4 className="font-medium mb-2">{source.title}</h4>
+                          <p className="text-sm text-muted-foreground mb-2">{source.snippet}</p>
+                          {safeUrl && (
+                            <a
+                              href={safeUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-sm text-primary hover:underline inline-flex items-center gap-1"
+                            >
+                              View source
+                              <ExternalLink className="w-3 h-3" />
+                            </a>
+                          )}
+                        </Card>
+                      )
+                    })}
                   </div>
                 </ScrollArea>
               </TabsContent>

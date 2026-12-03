@@ -10,6 +10,20 @@
 # production
 /build
 
+# generated PWA service workers
+/public/sw.js
+/public/sw.js.map
+/public/workbox-*.js
+/public/workbox-*.js.map
+/public/swe-worker-*.js
+/public/swe-worker-*.js.map
+
+# formal verification build/model-checker state artifacts
+/formal/lean/.lake/
+/formal/tla/states/
+**/states/
+**/__pycache__/
+
 # debug
 npm-debug.log*
 yarn-debug.log*

@@ -10,7 +10,7 @@ interface SearchParams {
 }
 
 interface PageProps {
-  searchParams: SearchParams
+  searchParams: Promise<SearchParams>
 }
 
 async function getMediaFiles(page: number = 1, search?: string, type?: string) {
@@ -91,7 +91,8 @@ async function getMediaFiles(page: number = 1, search?: string, type?: string) {
   }
 }
 
-export default async function MediaPage({ searchParams }: PageProps) {
+export default async function MediaPage({ searchParams: searchParamsPromise }: PageProps) {
+  const searchParams = await searchParamsPromise
   const currentPage = parseInt(searchParams.page || '1')
   const { files, totalCount } = await getMediaFiles(
     currentPage,

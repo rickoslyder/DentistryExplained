@@ -141,8 +141,9 @@ async function getFilterOptions() {
     .order('user_id')
   
   const uniqueUsers = users?.reduce((acc, u) => {
-    if (u.profiles && !acc.find(user => user.id === u.profiles.id)) {
-      acc.push(u.profiles)
+    const profile = Array.isArray(u.profiles) ? u.profiles[0] : u.profiles
+    if (profile && !acc.find(user => user.id === profile.id)) {
+      acc.push(profile)
     }
     return acc
   }, [] as Array<{ id: string; first_name?: string; last_name?: string; email?: string }>) || []

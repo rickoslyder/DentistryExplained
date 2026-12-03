@@ -142,7 +142,7 @@ export function MapComponent({
                   <div>
                     <h3 className="font-semibold text-sm">{practice.name}</h3>
                     {practice.acceptsNHS && (
-                      <Badge variant="success" className="mt-1">NHS</Badge>
+                      <Badge variant="secondary" className="mt-1 bg-green-100 text-green-800">NHS</Badge>
                     )}
                   </div>
                   

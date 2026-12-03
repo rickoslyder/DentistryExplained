@@ -68,6 +68,7 @@ export function AISettingsEnhanced({ settings, onUpdate }: AISettingsEnhancedPro
   const [testMessage, setTestMessage] = useState('What are the main causes of tooth decay?')
   const [tokenCount, setTokenCount] = useState<number | null>(null)
   const [countingTokens, setCountingTokens] = useState(false)
+  const [selectedProvider, setSelectedProvider] = useState<string>('all')
   
   const [debouncedPrompt] = useDebounce(settings.system_prompt, 500)
 

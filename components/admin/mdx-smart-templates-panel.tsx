@@ -15,6 +15,13 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 import { Alert, AlertDescription } from '@/components/ui/alert'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { 
   Search,
   FileText,
@@ -424,7 +431,7 @@ export function MDXSmartTemplatesPanel({
   onTabChange 
 }: SmartTemplatesPanelProps) {
   const [searchQuery, setSearchQuery] = useState('')
-  const [selectedCategory, setSelectedCategory] = useState<'all' | 'medical' | 'educational' | 'interactive' | 'general'>('all')
+  const [selectedCategory, setSelectedCategory] = useState<'all' | 'medical' | 'educational' | 'interactive' | 'general' | 'clinical'>('all')
   const [suggestedTemplates, setSuggestedTemplates] = useState<SmartTemplate[]>([])
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [selectedTemplate, setSelectedTemplate] = useState<SmartTemplate | null>(null)
@@ -507,18 +514,20 @@ export function MDXSmartTemplatesPanel({
     setActiveTab('preview')
   }
 
-  const categoryIcons = {
+  const categoryIcons: Record<string, typeof FileText> = {
     medical: Stethoscope,
     educational: GraduationCap,
     interactive: MessageSquare,
-    general: FileText
+    general: FileText,
+    clinical: Stethoscope
   }
 
-  const categoryColors = {
+  const categoryColors: Record<string, string> = {
     medical: 'text-red-600',
     educational: 'text-blue-600',
     interactive: 'text-purple-600',
-    general: 'text-gray-600'
+    general: 'text-gray-600',
+    clinical: 'text-emerald-600'
   }
 
   return (

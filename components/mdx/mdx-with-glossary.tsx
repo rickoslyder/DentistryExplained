@@ -8,7 +8,7 @@ import { mdxComponents } from '@/lib/mdx'
 
 interface MDXWithGlossaryProps {
   content: MDXRemoteSerializeResult
-  components?: Record<string, React.ComponentType>
+  components?: Record<string, React.ComponentType<any>>
 }
 
 export function MDXWithGlossary({ content, components = {} }: MDXWithGlossaryProps) {
@@ -18,7 +18,7 @@ export function MDXWithGlossary({ content, components = {} }: MDXWithGlossaryPro
   const enhancedComponents = React.useMemo(() => {
     if (!termsLoaded || !preferences.enableTooltips) return { ...mdxComponents, ...components }
 
-    const processedComponents: Record<string, React.ComponentType> = {}
+    const processedComponents: Record<string, React.ComponentType<any>> = {}
 
     // List of components to enhance with glossary processing
     const componentsToProcess = ['p', 'li', 'td', 'dd', 'blockquote', 'Alert', 'FAQ']

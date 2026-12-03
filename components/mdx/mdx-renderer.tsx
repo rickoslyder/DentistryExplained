@@ -87,7 +87,7 @@ export function MDXRenderer({
       removeBookmark(slug)
     } else {
       addBookmark({
-        articleSlug: slug,
+        slug,
         title: frontmatter.title,
         category: frontmatter.category || 'General',
         readTime: `${readTime} min`,

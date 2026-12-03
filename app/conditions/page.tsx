@@ -45,11 +45,11 @@ export default async function ConditionsPage() {
   
   // Group conditions by type
   const commonConditions = articles.filter(a => 
-    a.tags?.some(tag => ['common', 'cavity', 'gum disease'].includes(tag))
+    a.tags?.some((tag: string) => ['common', 'cavity', 'gum disease'].includes(tag))
   )
   
   const urgentConditions = articles.filter(a => 
-    a.tags?.some(tag => ['emergency', 'urgent', 'pain'].includes(tag))
+    a.tags?.some((tag: string) => ['emergency', 'urgent', 'pain'].includes(tag))
   )
   
   const otherConditions = articles.filter(a => 

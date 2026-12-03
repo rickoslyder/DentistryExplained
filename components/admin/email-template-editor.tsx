@@ -14,7 +14,7 @@ import {
 } from '@/components/ui/tabs'
 import { Badge } from '@/components/ui/badge'
 import { Code, FileText, Eye } from 'lucide-react'
-import { sanitizeEmailTemplate, sanitizePlainText } from '@/lib/sanitization'
+import { sanitizeHtmlSafe, safeOwnGet, escapeHtmlText } from '@/lib/primitives/sanitize'
 
 interface EmailTemplate {
   subject: string
@@ -175,31 +175,35 @@ export function EmailTemplateEditor({ template, onChange }: EmailTemplateEditorP
                 <div className="mb-4 pb-4 border-b">
                   <p className="text-sm text-gray-500">Subject:</p>
                   <p className="font-medium">
-                    {template.subject.replace(/{{(\w+)}}/g, (match, key) => {
+                    {template.subject.replace(/\{\{(\w+)\}\}/g, (match, key: string) => {
                       const sampleData: Record<string, string> = {
                         userName: 'John Doe',
                         userEmail: 'john.doe@example.com',
                         professionalName: 'Dr. Sarah Smith',
                         gdcNumber: '123456'
                       }
-                      return sampleData[key] || match
+                      return safeOwnGet(sampleData, key) ?? match
                     })}
                   </p>
                 </div>
-                <div 
+                <div
                   dangerouslySetInnerHTML={{
-                    __html: template.body_html.replace(/{{(\w+)}}/g, (match, key) => {
-                      const sampleData: Record<string, string> = {
-                        userName: 'John Doe',
-                        userEmail: 'john.doe@example.com',
-                        professionalName: 'Dr. Sarah Smith',
-                        gdcNumber: '123456',
-                        articleTitle: 'Understanding Tooth Decay',
-                        articleUrl: 'https://dentistry-explained.com/articles/tooth-decay',
-                        articleCategory: 'Dental Problems'
-                      }
-                      return sampleData[key] || match
-                    })
+                    __html: sanitizeHtmlSafe(
+                      template.body_html.replace(/\{\{(\w+)\}\}/g, (match, key: string) => {
+                        const sampleData: Record<string, string> = {
+                          userName: 'John Doe',
+                          userEmail: 'john.doe@example.com',
+                          professionalName: 'Dr. Sarah Smith',
+                          gdcNumber: '123456',
+                          articleTitle: 'Understanding Tooth Decay',
+                          articleUrl: 'https://dentistry-explained.com/articles/tooth-decay',
+                          articleCategory: 'Dental Problems'
+                        }
+                        const val = safeOwnGet(sampleData, key)
+                        return val !== undefined ? escapeHtmlText(val) : match
+                      }),
+                      'email'
+                    )
                   }}
                 />
               </div>

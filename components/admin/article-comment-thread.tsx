@@ -34,7 +34,7 @@ import {
   Clock,
   User,
 } from 'lucide-react'
-import { createServerSupabaseClient } from '@/lib/supabase-auth'
+import { supabase } from '@/lib/supabase'
 
 interface Author {
   id: string
@@ -131,9 +131,9 @@ export function ArticleCommentThread({
 
   useEffect(() => {
     fetchComments()
+    if (!supabase) return
     
     // Set up real-time subscription
-    const supabase = createServerSupabaseClient()
     const channel = supabase
       .channel(`article-comments:${articleId}`)
       .on('postgres_changes', {

@@ -507,7 +507,8 @@ export function EmergencyDecisionTree() {
   }
 
   if (recommendation) {
-    const action = actionDetails[recommendation]
+    const action = actionDetails[recommendation as keyof typeof actionDetails]
+    if (!action) return null
     const Icon = action.icon
 
     return (

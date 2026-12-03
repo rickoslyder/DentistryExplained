@@ -114,7 +114,16 @@ const symptomQuestions: Record<string, SymptomQuestion> = {
   },
 }
 
-const severityRecommendations = {
+const severityRecommendations: Record<
+  'critical' | 'high' | 'medium' | 'low',
+  {
+    title: string
+    description: string
+    actions: Array<{ label: string; icon: typeof Phone; href: string; urgent?: boolean }>
+    color: string
+    iconColor: string
+  }
+> = {
   critical: {
     title: 'Seek Emergency Care Immediately',
     description: 'Your symptoms indicate a serious dental emergency that requires immediate attention.',

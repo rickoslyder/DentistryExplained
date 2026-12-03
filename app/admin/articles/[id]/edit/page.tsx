@@ -32,12 +32,13 @@ async function getCategories() {
 }
 
 interface PageProps {
-  params: { id: string }
+  params: Promise<{ id: string }>
 }
 
 export default async function EditArticlePage({ params }: PageProps) {
+  const { id } = await params
   const [article, categories] = await Promise.all([
-    getArticle(params.id),
+    getArticle(id),
     getCategories()
   ])
   
@@ -51,7 +52,6 @@ export default async function EditArticlePage({ params }: PageProps) {
       <ArticleEditor 
         article={article} 
         categories={categories} 
-        mode="edit"
       />
     </div>
   )

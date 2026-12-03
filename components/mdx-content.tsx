@@ -2,6 +2,11 @@
 
 import { useMemo } from 'react'
 import { MDXRemote, MDXRemoteSerializeResult } from 'next-mdx-remote'
+import {
+  sanitizeHtmlSafe,
+  validateSafeEmbedUrl,
+  validateSafeLinkUrl,
+} from '@/lib/primitives/sanitize'
 import Image from 'next/image'
 import Link from 'next/link'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -58,17 +63,21 @@ const components = {
     <em className="italic" {...props}>{children}</em>
   ),
   
-  // Links
+  // Links (strict URL scheme validation — blocks javascript:, data:, //evil.com, /\evil.com)
   a: ({ href, children, ...props }: any) => {
-    const isInternal = href?.startsWith('/') || href?.startsWith('#')
+    const safeHref = validateSafeLinkUrl(href)
+    if (!safeHref) {
+      return <span className="text-muted-foreground">{children}</span>
+    }
+    const isInternal = safeHref.startsWith('/') || safeHref.startsWith('#')
     return isInternal ? (
-      <Link href={href} className="text-primary underline-offset-4 hover:underline" {...props}>
+      <Link href={safeHref} className="text-primary underline-offset-4 hover:underline" {...props}>
         {children}
       </Link>
     ) : (
-      <a 
-        href={href} 
-        target="_blank" 
+      <a
+        href={safeHref}
+        target="_blank"
         rel="noopener noreferrer"
         className="text-primary underline-offset-4 hover:underline"
         {...props}
@@ -264,21 +273,28 @@ const components = {
     </ol>
   ),
   
-  VideoEmbed: ({ url, title }: any) => (
-    <div className="video-embed mb-6">
-      <div className="relative pb-[56.25%] h-0">
-        <iframe
-          src={url}
-          title={title || 'Video'}
-          frameBorder="0"
-          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-          allowFullScreen
-          className="absolute top-0 left-0 w-full h-full rounded-lg"
-        />
+  VideoEmbed: ({ url, title }: any) => {
+    const safeEmbedUrl = validateSafeEmbedUrl(url)
+    if (!safeEmbedUrl) {
+      return null
+    }
+    return (
+      <div className="video-embed mb-6">
+        <div className="relative pb-[56.25%] h-0">
+          <iframe
+            src={safeEmbedUrl}
+            title={title || 'Video'}
+            frameBorder="0"
+            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+            allowFullScreen
+            sandbox="allow-scripts allow-same-origin allow-presentation"
+            className="absolute top-0 left-0 w-full h-full rounded-lg"
+          />
+        </div>
+        {title && <p className="text-sm text-gray-600 mt-2 text-center">{title}</p>}
       </div>
-      {title && <p className="text-sm text-gray-600 mt-2 text-center">{title}</p>}
-    </div>
-  ),
+    )
+  },
   
   Badge,
   Button,
@@ -318,12 +334,11 @@ export default function MDXContent({ content, components: customComponents }: MD
     )
   }
   
-  // Otherwise, render as plain HTML (for preview purposes)
-  // Note: In production, you should serialize MDX on the server
+  // Otherwise, render sanitized HTML (never unsanitized)
   return (
-    <div 
+    <div
       className="mdx-content"
-      dangerouslySetInnerHTML={{ __html: content }}
+      dangerouslySetInnerHTML={{ __html: sanitizeHtmlSafe(content, 'article') }}
     />
   )
 }

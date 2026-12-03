@@ -31,6 +31,7 @@ import { format } from 'date-fns'
 import { AlertCircle, RefreshCw, Search, Bug, TrendingUp, TrendingDown, Eye } from 'lucide-react'
 import { useToast } from '@/hooks/use-toast'
 import { supabase } from '@/lib/supabase'
+import { buildSafePostgrestIlikeOr } from '@/lib/primitives/sanitize'
 
 interface ErrorLog {
   id: string
@@ -85,7 +86,7 @@ export function ErrorTracker() {
           schema: 'public',
           table: 'error_logs'
         },
-        (payload) => {
+        (payload: any) => {
           // Add new error to the list
           fetchSingleError(payload.new.id)
         }
@@ -147,7 +148,10 @@ export function ErrorTracker() {
       }
 
       if (searchQuery) {
-        query = query.or(`message.ilike.%${searchQuery}%,url.ilike.%${searchQuery}%`)
+        const safeOr = buildSafePostgrestIlikeOr(['message', 'url'], searchQuery)
+        if (safeOr) {
+          query = query.or(safeOr)
+        }
       }
 
       const { data, error } = await query
@@ -189,7 +193,7 @@ export function ErrorTracker() {
         
         if (errors) {
           // Group by error type
-          const grouped = errors.reduce((acc: any, error) => {
+          const grouped = errors.reduce((acc: any, error: any) => {
             if (!acc[error.error_type]) {
               acc[error.error_type] = {
                 error_type: error.error_type,

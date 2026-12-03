@@ -391,7 +391,7 @@ function MDXEditorAdvancedWithPanels({
                 <div className="flex-1 overflow-hidden">
                   <MDXAISuggestionsPanel
                     content={value}
-                    cursorPosition={cursorPosition}
+                    cursorPosition={cursorPosition ?? 0}
                     onApplySuggestion={handleApplySuggestion}
                     apiEndpoint="/api/admin/ai/mdx-suggestions"
                     apiKey={typeof window !== 'undefined' ? process.env.NEXT_PUBLIC_LITELLM_API_KEY : undefined}

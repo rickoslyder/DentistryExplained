@@ -9,6 +9,7 @@ import { Badge } from '@/components/ui/badge'
 import { ArrowLeft, Send, Smartphone, Monitor } from 'lucide-react'
 import { useRouter } from 'next/navigation'
 import { useToast } from '@/hooks/use-toast'
+import { sanitizeHtmlSafe } from '@/lib/primitives/sanitize'
 
 interface PreviewData {
   subject: string
@@ -218,9 +219,9 @@ export default function EmailTemplatePreviewPage({ params }: { params: Promise<{
 
                 {/* Email Body */}
                 <div className="bg-white">
-                  <div 
+                  <div
                     className="p-6"
-                    dangerouslySetInnerHTML={{ __html: preview?.body_html || '' }}
+                    dangerouslySetInnerHTML={{ __html: sanitizeHtmlSafe(preview?.body_html || '', 'email') }}
                   />
                 </div>
               </div>

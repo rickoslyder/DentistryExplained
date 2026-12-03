@@ -25,8 +25,17 @@ export default function RootLayout({
 }: {
   children: React.ReactNode
 }) {
+  // Allow offline static build/prerender when Clerk keys are absent;
+  // runtime always requires real NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY (fail-closed).
+  const buildPlaceholderKey =
+    process.env.NEXT_PHASE === 'phase-production-build'
+      ? `pk_test_${Buffer.from('clerk.dentistry-explained.invalid$').toString('base64')}`
+      : undefined
+  const publishableKey = process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY || buildPlaceholderKey
+
   return (
     <ClerkProvider
+      publishableKey={publishableKey}
       signInUrl="/sign-in"
       signUpUrl="/sign-up"
       afterSignInUrl="/dashboard"

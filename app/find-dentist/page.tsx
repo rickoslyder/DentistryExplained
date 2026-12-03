@@ -15,7 +15,8 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from "@/co
 import { usePracticeSearch, useUserLocation, type Practice } from '@/hooks/use-practice-search'
 import { toast } from 'sonner'
 
-interface DentistPractice extends Practice {
+interface DentistPractice extends Omit<Practice, 'address'> {
+  address: string
   postcode?: string
   rating?: number
   reviewCount?: number
@@ -66,10 +67,10 @@ export default function FindDentistPage() {
     ...p,
     postcode: p.address?.postcode || '',
     address: `${p.address?.line1 || ''}${p.address?.line2 ? ', ' + p.address.line2 : ''}${p.address?.city ? ', ' + p.address.city : ''}`,
-    rating: p.rating || 4.5,
-    reviewCount: p.reviewCount || 0,
+    rating: (p as any).rating || 4.5,
+    reviewCount: (p as any).reviewCount || 0,
     openingHours: p.openingHours || { today: '9:00 AM - 5:00 PM', isOpen: true },
-    nextAvailable: p.nextAvailable || 'Contact for availability',
+    nextAvailable: (p as any).nextAvailable || 'Contact for availability',
   })) || []
 
   // Mock data as fallback for demo
@@ -92,6 +93,7 @@ export default function FindDentistPage() {
         isOpen: true,
       },
       nextAvailable: "Tomorrow 2:00 PM",
+      accessibilityFeatures: ["Wheelchair access"],
     },
     {
       id: "2",
@@ -111,6 +113,7 @@ export default function FindDentistPage() {
         isOpen: true,
       },
       nextAvailable: "Today 4:30 PM",
+      accessibilityFeatures: ["Wheelchair access", "Step-free entrance"],
     },
     {
       id: "3",
@@ -129,6 +132,7 @@ export default function FindDentistPage() {
         isOpen: false,
       },
       nextAvailable: "Monday 9:00 AM",
+      accessibilityFeatures: ["Wheelchair access"],
     },
   ]
 
@@ -319,7 +323,7 @@ export default function FindDentistPage() {
                       // Generate mock coordinates based on distance (for demo)
                       latitude: 51.5074 + (Math.random() - 0.5) * 0.1,
                       longitude: -0.1278 + (Math.random() - 0.5) * 0.1,
-                      acceptsNHS: p.nhsAccepted,
+                      acceptsNHS: Boolean(p.nhsAccepted),
                     }))}
                     selectedPracticeId={selectedPractice?.id}
                     onPracticeSelect={(id) => {
@@ -407,13 +411,13 @@ export default function FindDentistPage() {
                     <div className="text-right">
                       <div
                         className={`inline-flex items-center px-2 py-1 rounded-full text-xs font-medium ${
-                          practice.openingHours.isOpen ? "bg-green-100 text-green-800" : "bg-red-100 text-red-800"
+                          practice.openingHours?.isOpen ? "bg-green-100 text-green-800" : "bg-red-100 text-red-800"
                         }`}
                       >
                         <Clock className="w-3 h-3 mr-1" />
-                        {practice.openingHours.isOpen ? "Open" : "Closed"}
+                        {practice.openingHours?.isOpen ? "Open" : "Closed"}
                       </div>
-                      <p className="text-sm text-gray-600 mt-1">{practice.openingHours.today}</p>
+                      <p className="text-sm text-gray-600 mt-1">{practice.openingHours?.today}</p>
                     </div>
                   </div>
                 </CardHeader>

@@ -8,10 +8,11 @@ import { ArrowLeft } from 'lucide-react'
 import Link from 'next/link'
 
 export default async function VersionComparePage({
-  params,
+  params: paramsPromise,
 }: {
-  params: { id: string }
+  params: Promise<{ id: string }>
 }) {
+  const params = await paramsPromise
   const user = await currentUser()
   if (!user) redirect('/sign-in')
 
