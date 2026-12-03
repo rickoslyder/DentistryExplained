@@ -1,50 +1,56 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { withAuth } from '@/lib/api-middleware'
-import { mapDatabaseError } from '@/lib/api-errors'
-import { createServerSupabaseClient } from '@/lib/supabase-auth'
+import { getRequestId, mapDatabaseError } from '@/lib/api-errors'
+import { requireAdminAction } from '@/lib/primitives/auth-guard'
+import { handleBoundaryError, handleCorsPreflight } from '@/lib/primitives/api-boundary'
 
-const getPerformanceMetricsHandler = withAuth(async (request: NextRequest, context) => {
-  const { searchParams } = new URL(request.url)
-  const timeRange = searchParams.get('range') || '1h'
-  
+export async function GET(request: NextRequest) {
+  const requestId = getRequestId(request)
   try {
-    const supabase = context.supabase!
-    
-    // Calculate time window based on range
+    const guard = await requireAdminAction('view_analytics', requestId)
+    if (!guard.ok) return guard.response
+
+    const { searchParams } = new URL(request.url)
+    const timeRange = searchParams.get('range') || '1h'
+
     let hoursAgo = 1
     switch (timeRange) {
-      case '1h': hoursAgo = 1; break
-      case '6h': hoursAgo = 6; break
-      case '24h': hoursAgo = 24; break
-      case '7d': hoursAgo = 168; break
+      case '1h':
+        hoursAgo = 1
+        break
+      case '6h':
+        hoursAgo = 6
+        break
+      case '24h':
+        hoursAgo = 24
+        break
+      case '7d':
+        hoursAgo = 168
+        break
     }
-    
+
     const startTime = new Date(Date.now() - hoursAgo * 60 * 60 * 1000).toISOString()
-    
-    // Get API performance metrics from activity logs
-    const { data: logs, error } = await supabase
+
+    const { data: logs, error } = await guard.supabase
       .from('activity_logs')
       .select('action, resource_type, metadata, created_at')
       .gte('created_at', startTime)
       .in('action', ['api_request', 'api_response'])
       .order('created_at', { ascending: false })
-    
+
     if (error) {
-      return mapDatabaseError(error, 'fetch_performance_metrics', context.requestId)
+      return mapDatabaseError(error, 'fetch_performance_metrics', requestId)
     }
-    
-    // Process logs to calculate metrics
-    const endpointMetrics: Record<string, any> = {}
-    const timeSeriesData: any[] = []
-    
-    // Group by endpoint
-    logs?.forEach(log => {
-      const endpoint = log.metadata?.endpoint || log.resource_type
-      const responseTime = log.metadata?.response_time || 0
-      const method = log.metadata?.method || 'GET'
-      const status = log.metadata?.status || 200
-      
-      if (!endpointMetrics[endpoint]) {
+
+    const endpointMetrics: Record<string, any> = Object.create(null)
+    const timeSeriesData: Array<{ time: string; endpoint: string; response_time: number; status: number }> = []
+
+    logs?.forEach((log: any) => {
+      const endpoint = String(log.metadata?.endpoint || log.resource_type || 'unknown')
+      const responseTime = Number(log.metadata?.response_time || 0)
+      const method = String(log.metadata?.method || 'GET')
+      const status = Number(log.metadata?.status || 200)
+
+      if (!Object.prototype.hasOwnProperty.call(endpointMetrics, endpoint)) {
         endpointMetrics[endpoint] = {
           endpoint,
           method,
@@ -53,7 +59,7 @@ const getPerformanceMetricsHandler = withAuth(async (request: NextRequest, conte
           error_count: 0,
         }
       }
-      
+
       endpointMetrics[endpoint].request_count++
       if (responseTime > 0) {
         endpointMetrics[endpoint].response_times.push(responseTime)
@@ -61,71 +67,49 @@ const getPerformanceMetricsHandler = withAuth(async (request: NextRequest, conte
       if (status >= 400) {
         endpointMetrics[endpoint].error_count++
       }
-      
-      // Add to time series
+
       timeSeriesData.push({
         time: log.created_at,
         endpoint,
         response_time: responseTime,
-        status
+        status,
       })
     })
-    
-    // Calculate aggregated metrics
-    const metrics = Object.values(endpointMetrics).map((metric: any) => {
-      const responseTimes = metric.response_times
-      const avgResponseTime = responseTimes.length > 0 
-        ? responseTimes.reduce((a: number, b: number) => a + b, 0) / responseTimes.length 
-        : 0
-      
-      return {
-        endpoint: metric.endpoint,
-        method: metric.method,
-        avg_response_time: Math.round(avgResponseTime),
-        min_response_time: responseTimes.length > 0 ? Math.min(...responseTimes) : 0,
-        max_response_time: responseTimes.length > 0 ? Math.max(...responseTimes) : 0,
-        request_count: metric.request_count,
-        error_count: metric.error_count,
-        error_rate: metric.request_count > 0 
-          ? Math.round((metric.error_count / metric.request_count) * 10000) / 100 
-          : 0
-      }
-    })
-    
-    // Sort by request count
-    metrics.sort((a, b) => b.request_count - a.request_count)
-    
+
+    const metrics = Object.values(endpointMetrics)
+      .map((metric: any) => {
+        const responseTimes: number[] = metric.response_times
+        const avgResponseTime =
+          responseTimes.length > 0
+            ? responseTimes.reduce((a, b) => a + b, 0) / responseTimes.length
+            : 0
+
+        return {
+          endpoint: metric.endpoint,
+          method: metric.method,
+          avg_response_time: Math.round(avgResponseTime),
+          min_response_time: responseTimes.length > 0 ? Math.min(...responseTimes) : 0,
+          max_response_time: responseTimes.length > 0 ? Math.max(...responseTimes) : 0,
+          request_count: metric.request_count,
+          error_count: metric.error_count,
+          error_rate:
+            metric.request_count > 0
+              ? Math.round((metric.error_count / metric.request_count) * 10000) / 100
+              : 0,
+        }
+      })
+      .sort((a, b) => b.request_count - a.request_count)
+
     return NextResponse.json({
-      metrics: metrics.slice(0, 10), // Top 10 endpoints
-      timeSeries: timeSeriesData.slice(0, 100), // Last 100 data points
-      timeRange
-    }, {
-      headers: {
-        'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Credentials': 'true',
-      }
+      metrics: metrics.slice(0, 10),
+      timeSeries: timeSeriesData.slice(0, 100),
+      timeRange,
     })
   } catch (error) {
-    console.error('Error fetching performance metrics:', error)
-    return NextResponse.json(
-      { error: 'Failed to fetch performance metrics' },
-      { status: 500 }
-    )
+    return handleBoundaryError(error, 'admin-performance-metrics', requestId)
   }
-}, { requireRole: 'admin' })
+}
 
-export const GET = getPerformanceMetricsHandler
-
-// Handle OPTIONS requests for CORS
 export async function OPTIONS(request: NextRequest) {
-  return new NextResponse(null, {
-    status: 200,
-    headers: {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-CSRF-Token, X-Requested-With, Clerk-Backend-API-URL, Clerk-Frontend-API-URL',
-      'Access-Control-Allow-Credentials': 'true',
-      'Access-Control-Max-Age': '86400',
-    }
-  })
+  return handleCorsPreflight(request, ['GET', 'OPTIONS'])
 }

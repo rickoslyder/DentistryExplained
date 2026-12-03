@@ -24,7 +24,7 @@ export async function POST(request: NextRequest) {
     // Get user agent and IP for analytics
     const userAgent = request.headers.get('user-agent') || undefined
     const forwarded = request.headers.get('x-forwarded-for')
-    const ip = forwarded ? forwarded.split(',')[0] : request.ip || undefined
+    const ip = forwarded ? forwarded.split(',')[0] : request.headers.get('x-real-ip') || undefined
 
     // Get session ID from request body or headers
     const sessionId = body.sessionId || request.headers.get('x-session-id')

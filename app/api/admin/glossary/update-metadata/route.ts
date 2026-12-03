@@ -1,3 +1,4 @@
+import { requireAdminAction } from '@/lib/primitives/auth-guard'
 import { NextRequest, NextResponse } from 'next/server'
 import { createServerSupabaseClient } from '@/lib/supabase-auth'
 import { z } from 'zod'
@@ -18,6 +19,9 @@ const requestSchema = z.object({
 })
 
 export async function PATCH(request: NextRequest) {
+  const _adminGuard = await requireAdminAction('manage_glossary')
+  if (!_adminGuard.ok) return _adminGuard.response
+
   try {
     // Check authentication
     const { userId } = await auth()

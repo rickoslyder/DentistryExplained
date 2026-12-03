@@ -1,3 +1,5 @@
+import { requireAdminAction } from '@/lib/primitives/auth-guard'
+import { handleCorsPreflight } from '@/lib/primitives/api-boundary'
 import { NextRequest, NextResponse } from 'next/server'
 import { createServerSupabaseClient } from '@/lib/supabase-auth'
 import { ApiErrors, getRequestId } from '@/lib/api-errors'
@@ -32,6 +34,9 @@ const emailTemplateSchema = z.object({
 
 // GET - List all email templates
 const getTemplatesHandler = withAuth(async (request: NextRequest, context) => {
+  const _adminGuard = await requireAdminAction('manage_email_templates')
+  if (!_adminGuard.ok) return _adminGuard.response
+
   const requestId = getRequestId(request)
   
   try {
@@ -73,6 +78,9 @@ const getTemplatesHandler = withAuth(async (request: NextRequest, context) => {
 
 // POST - Create new email template
 const createTemplateHandler = withAuth(async (request: NextRequest, context) => {
+  const _adminGuard = await requireAdminAction('manage_email_templates')
+  if (!_adminGuard.ok) return _adminGuard.response
+
   const requestId = getRequestId(request)
   
   try {
@@ -114,14 +122,5 @@ export const POST = createTemplateHandler
 
 // Handle OPTIONS requests for CORS
 export async function OPTIONS(request: NextRequest) {
-  return new NextResponse(null, {
-    status: 200,
-    headers: {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-CSRF-Token, X-Requested-With, Clerk-Backend-API-URL, Clerk-Frontend-API-URL',
-      'Access-Control-Allow-Credentials': 'true',
-      'Access-Control-Max-Age': '86400',
-    }
-  })
+  return handleCorsPreflight(request, ["GET","POST","OPTIONS"])
 }

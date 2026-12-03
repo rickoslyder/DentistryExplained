@@ -1,9 +1,13 @@
+import { requireAdminAction } from '@/lib/primitives/auth-guard'
 import { NextRequest, NextResponse } from 'next/server'
 import { auth } from '@clerk/nextjs/server'
 import { createServerSupabaseClient } from '@/lib/supabase-auth'
 import { format, subDays, startOfDay, endOfDay } from 'date-fns'
 
 export async function GET(request: NextRequest) {
+  const _adminGuard = await requireAdminAction('view_analytics')
+  if (!_adminGuard.ok) return _adminGuard.response
+
   try {
     // Check authentication
     const { userId } = await auth()
@@ -13,12 +17,12 @@ export async function GET(request: NextRequest) {
 
     const searchParams = request.nextUrl.searchParams
     const days = parseInt(searchParams.get('days') || '7')
-    const format = searchParams.get('format') || 'csv'
+    const exportFormat = searchParams.get('format') || 'csv'
 
     // Fetch analytics data
     const data = await getAnalyticsData(days)
 
-    if (format === 'json') {
+    if (exportFormat === 'json') {
       // Return JSON format
       return NextResponse.json({
         metadata: {

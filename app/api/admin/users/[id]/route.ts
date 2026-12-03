@@ -1,80 +1,85 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { auth } from '@clerk/nextjs/server'
-import { createServerSupabaseClient } from '@/lib/supabase-auth'
 import { z } from 'zod'
+import { requireAdminAction } from '@/lib/primitives/auth-guard'
+import {
+  handleBoundaryError,
+  handleCorsPreflight,
+  readBoundedJson,
+} from '@/lib/primitives/api-boundary'
+import {
+  ASSIGNABLE_USER_ROLES,
+  canGrantRole,
+  normalizeRole,
+} from '@/lib/state/rbac'
 
-// Schema for updating user profile
 const updateUserSchema = z.object({
   user_type: z.enum(['patient', 'professional']).optional(),
-  role: z.enum(['user', 'admin']).optional(),
-  practice_name: z.string().optional(),
-  practice_address: z.string().optional(),
-  practice_phone: z.string().optional(),
-  practice_website: z.string().optional(),
-  practice_email: z.string().optional(),
+  role: z.enum(ASSIGNABLE_USER_ROLES).optional(),
+  practice_name: z.string().max(200).optional(),
+  practice_address: z.string().max(400).optional(),
+  practice_phone: z.string().max(50).optional(),
+  practice_website: z.string().max(500).optional(),
+  practice_email: z.string().email().max(254).optional(),
   verification_status: z.enum(['pending', 'verified', 'rejected']).optional(),
-  gdc_number: z.string().optional(),
+  gdc_number: z.string().max(64).optional(),
 })
-
-// Check if user is admin
-async function checkAdminAccess() {
-  const { userId } = await auth()
-  if (!userId) return false
-  
-  const supabase = await createServerSupabaseClient()
-  const { data: profile } = await supabase
-    .from('profiles')
-    .select('role')
-    .eq('clerk_id', userId)
-    .single()
-  
-  return profile?.role === 'admin'
-}
 
 export async function PATCH(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    // Check admin access
-    const isAdmin = await checkAdminAccess()
-    if (!isAdmin) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 403 })
-    }
+    const guard = await requireAdminAction('manage_users')
+    if (!guard.ok) return guard.response
 
-    // Parse request body
-    const body = await request.json()
+    const { id } = await Promise.resolve(params)
+    const body = await readBoundedJson(request)
     const validatedData = updateUserSchema.parse(body)
 
-    const supabase = await createServerSupabaseClient()
+    if (validatedData.role !== undefined) {
+      const { data: targetUser } = await guard.supabase
+        .from('profiles')
+        .select('clerk_id, user_type')
+        .eq('id', id)
+        .single()
 
-    // Update user profile
-    const profileUpdates: any = {}
+      if (!targetUser) {
+        return NextResponse.json({ error: 'User not found' }, { status: 404 })
+      }
+
+      const isSelf = targetUser.clerk_id === guard.clerkUserId
+      const targetCanonical = normalizeRole(validatedData.role, validatedData.user_type || targetUser.user_type)
+      if (!canGrantRole(guard.role, targetCanonical, isSelf)) {
+        return NextResponse.json(
+          { error: isSelf ? 'You cannot demote yourself' : 'Role change denied by policy' },
+          { status: 400 }
+        )
+      }
+    }
+
+    const profileUpdates: Record<string, unknown> = {}
     if (validatedData.user_type !== undefined) profileUpdates.user_type = validatedData.user_type
     if (validatedData.role !== undefined) profileUpdates.role = validatedData.role
 
     if (Object.keys(profileUpdates).length > 0) {
-      const { error: profileError } = await supabase
+      const { error: profileError } = await guard.supabase
         .from('profiles')
         .update(profileUpdates)
-        .eq('id', params.id)
+        .eq('id', id)
 
       if (profileError) {
-        console.error('Profile update error:', profileError)
         return NextResponse.json({ error: 'Failed to update profile' }, { status: 500 })
       }
     }
 
-    // If updating professional details or verification
     if (validatedData.user_type === 'professional' || validatedData.verification_status || validatedData.gdc_number) {
-      // Check if verification record exists
-      const { data: existingVerification } = await supabase
+      const { data: existingVerification } = await guard.supabase
         .from('professional_verifications')
         .select('id')
-        .eq('user_id', params.id)
+        .eq('user_id', id)
         .single()
 
-      const verificationData: any = {}
+      const verificationData: Record<string, unknown> = {}
       if (validatedData.practice_name !== undefined) verificationData.practice_name = validatedData.practice_name
       if (validatedData.practice_address !== undefined) verificationData.practice_address = validatedData.practice_address
       if (validatedData.practice_phone !== undefined) verificationData.practice_phone = validatedData.practice_phone
@@ -85,61 +90,54 @@ export async function PATCH(
         verificationData.verification_status = validatedData.verification_status
         if (validatedData.verification_status === 'verified') {
           verificationData.verified_at = new Date().toISOString()
-          verificationData.verified_by = (await auth()).userId
+          verificationData.verified_by = guard.clerkUserId
         }
       }
 
       if (Object.keys(verificationData).length > 0) {
         if (existingVerification) {
-          // Update existing verification
-          const { error: verificationError } = await supabase
+          const { error: verificationError } = await guard.supabase
             .from('professional_verifications')
             .update(verificationData)
-            .eq('user_id', params.id)
+            .eq('user_id', id)
 
           if (verificationError) {
-            console.error('Verification update error:', verificationError)
             return NextResponse.json({ error: 'Failed to update verification' }, { status: 500 })
           }
         } else {
-          // Create new verification record
-          const { error: verificationError } = await supabase
+          const { error: verificationError } = await guard.supabase
             .from('professional_verifications')
             .insert({
-              user_id: params.id,
+              user_id: id,
               ...verificationData,
               full_name: validatedData.practice_name || 'Professional User',
             })
 
           if (verificationError) {
-            console.error('Verification creation error:', verificationError)
             return NextResponse.json({ error: 'Failed to create verification' }, { status: 500 })
           }
         }
       }
     }
 
-    // Log admin action
-    await supabase.rpc('log_admin_action', {
-      action_type: 'update_user',
-      target_id: params.id,
-      details: validatedData,
-    }).catch(err => console.error('Failed to log admin action:', err))
+    await guard.supabase
+      .rpc('log_admin_action', {
+        action_type: 'update_user',
+        target_id: id,
+        details: validatedData,
+      })
+      .then(undefined, () => {})
 
-    return NextResponse.json({ 
-      success: true, 
+    return NextResponse.json({
+      success: true,
       message: 'User updated successfully',
-      updates: validatedData 
+      updates: validatedData,
     })
   } catch (error) {
-    if (error instanceof z.ZodError) {
-      return NextResponse.json({ 
-        error: 'Invalid request data', 
-        details: error.errors 
-      }, { status: 400 })
-    }
-    
-    console.error('User update error:', error)
-    return NextResponse.json({ error: 'Failed to update user' }, { status: 500 })
+    return handleBoundaryError(error, 'admin-user-update')
   }
+}
+
+export async function OPTIONS(request: NextRequest) {
+  return handleCorsPreflight(request, ['PATCH', 'OPTIONS'])
 }

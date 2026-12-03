@@ -1,106 +1,81 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { auth } from '@clerk/nextjs/server'
-import { createServerSupabaseClient } from '@/lib/supabase-auth'
 import { z } from 'zod'
+import { requireAdminAction } from '@/lib/primitives/auth-guard'
+import {
+  handleBoundaryError,
+  handleCorsPreflight,
+  readBoundedJson,
+} from '@/lib/primitives/api-boundary'
+import {
+  ASSIGNABLE_USER_ROLES,
+  canGrantRole,
+  normalizeRole,
+} from '@/lib/state/rbac'
 import { logActivity, formatResourceName, ActivityMetadata } from '@/lib/activity-logger'
 
-// Schema for role updates
 const updateRoleSchema = z.object({
-  role: z.enum(['user', 'admin', 'editor']),
+  role: z.enum(ASSIGNABLE_USER_ROLES),
 })
 
-// PUT /api/admin/users/[id]/role - Update user role
 export async function PUT(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const { userId } = await auth()
-    if (!userId) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
+    const guard = await requireAdminAction('manage_users')
+    if (!guard.ok) return guard.response
 
-    const supabase = await createServerSupabaseClient()
-    
-    // Check admin access
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('role, id')
-      .eq('clerk_id', userId)
-      .single()
-    
-    if (!profile || profile.role !== 'admin') {
-      return NextResponse.json({ error: 'Only admins can change user roles' }, { status: 403 })
-    }
-
-    // Parse and validate request body
-    const body = await request.json()
+    const { id } = await Promise.resolve(params)
+    const body = await readBoundedJson(request)
     const { role } = updateRoleSchema.parse(body)
 
-    // Get current user info
-    const { data: targetUser } = await supabase
+    const { data: targetUser } = await guard.supabase
       .from('profiles')
-      .select('clerk_id, role')
-      .eq('id', params.id)
+      .select('clerk_id, role, user_type')
+      .eq('id', id)
       .single()
-    
-    // Prevent self-demotion
-    if (targetUser?.clerk_id === userId && role !== 'admin') {
+
+    if (!targetUser) {
+      return NextResponse.json({ error: 'User not found' }, { status: 404 })
+    }
+
+    const isSelf = targetUser.clerk_id === guard.clerkUserId
+    const targetCanonical = normalizeRole(role, targetUser.user_type)
+    if (!canGrantRole(guard.role, targetCanonical, isSelf)) {
       return NextResponse.json(
-        { error: 'You cannot demote yourself' },
+        { error: isSelf ? 'You cannot demote yourself' : 'Role change denied by policy' },
         { status: 400 }
       )
     }
 
-    const originalRole = targetUser?.role || 'user'
+    const originalRole = targetUser.role || 'user'
 
-    // Update user role
-    const { data: updatedUser, error } = await supabase
+    const { data: updatedUser, error } = await guard.supabase
       .from('profiles')
-      .update({ role })
-      .eq('id', params.id)
+      .update({ role, updated_at: new Date().toISOString() })
+      .eq('id', id)
       .select()
       .single()
-    
-    if (error) throw error
 
-    // Log the role change
+    if (error) {
+      return NextResponse.json({ error: 'Failed to update role' }, { status: 500 })
+    }
+
     await logActivity({
-      userId: profile.id,
+      userId: guard.profileId,
       action: 'role_change',
       resourceType: 'user',
-      resourceId: params.id,
+      resourceId: id,
       resourceName: formatResourceName('user', updatedUser),
-      metadata: ActivityMetadata.roleChange(originalRole, role)
-    })
+      metadata: ActivityMetadata.roleChange(originalRole, role),
+    }).catch(() => {})
 
     return NextResponse.json({ user: updatedUser })
   } catch (error) {
-    if (error instanceof z.ZodError) {
-      return NextResponse.json(
-        { error: 'Validation error', details: error.errors },
-        { status: 400 }
-      )
-    }
-    
-    console.error('Update role error:', error)
-    return NextResponse.json(
-      { error: 'Internal server error' },
-      { status: 500 }
-    )
+    return handleBoundaryError(error, 'admin-user-role-update')
   }
 }
 
-// Handle OPTIONS requests for CORS
 export async function OPTIONS(request: NextRequest) {
-  return new NextResponse(null, {
-    status: 200,
-    headers: {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'PUT, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-CSRF-Token, X-Requested-With, Clerk-Backend-API-URL, Clerk-Frontend-API-URL',
-      'Access-Control-Allow-Credentials': 'true',
-      'Access-Control-Max-Age': '86400',
-    }
-  })
+  return handleCorsPreflight(request, ['PUT', 'OPTIONS'])
 }

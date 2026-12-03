@@ -55,11 +55,11 @@ export async function POST(req: NextRequest) {
     if (validatedData.resourceType === 'consent-form') {
       supabase.rpc('increment_consent_form_downloads', { 
         form_id: validatedData.resourceId 
-      }).catch(err => console.error('Failed to increment download count:', err))
+      }).then(undefined, (err: unknown) => console.error('Failed to increment download count:', err))
     } else if (validatedData.resourceType === 'patient-education') {
       supabase.rpc('increment_education_material_downloads', { 
         material_id: validatedData.resourceId 
-      }).catch(err => console.error('Failed to increment download count:', err))
+      }).then(undefined, (err: unknown) => console.error('Failed to increment download count:', err))
     }
 
     return NextResponse.json({ 

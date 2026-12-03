@@ -1,3 +1,4 @@
+import { requireAdminAction } from '@/lib/primitives/auth-guard'
 import { NextRequest, NextResponse } from 'next/server'
 import { auth } from '@clerk/nextjs/server'
 import { ApiErrors } from '@/lib/api-errors'
@@ -27,6 +28,9 @@ interface AISuggestion {
 }
 
 export async function POST(request: NextRequest) {
+  const _adminGuard = await requireAdminAction('use_admin_ai')
+  if (!_adminGuard.ok) return _adminGuard.response
+
   try {
     const { userId } = await auth()
     if (!userId) {

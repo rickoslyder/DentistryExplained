@@ -1,3 +1,4 @@
+import { requireAdminAction } from '@/lib/primitives/auth-guard'
 import { NextRequest, NextResponse } from 'next/server'
 import { createServerSupabaseClient } from '@/lib/supabase-auth'
 import { z } from 'zod'
@@ -74,6 +75,9 @@ const geminiResponseSchema = {
 }
 
 export async function POST(request: NextRequest) {
+  const _adminGuard = await requireAdminAction('manage_glossary')
+  if (!_adminGuard.ok) return _adminGuard.response
+
   // Create a unique ID for this enhancement session
   const sessionId = crypto.randomUUID()
   
@@ -165,7 +169,7 @@ export async function POST(request: NextRequest) {
       model: "gemini-2.5-flash-lite",
       generationConfig: {
         responseMimeType: "application/json",
-        responseSchema: geminiResponseSchema,
+        responseSchema: geminiResponseSchema as any,
         temperature: 0.3
       }
     })

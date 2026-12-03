@@ -81,8 +81,7 @@ export async function GET(request: NextRequest) {
     // Get category breakdown
     const { data: categoryStats, error: catError } = await supabase
       .from('glossary_term_stats')
-      .select('category, sum(view_count)')
-      .groupBy('category')
+      .select('category, view_count')
     
     if (catError) {
       console.error('Category stats error:', catError)

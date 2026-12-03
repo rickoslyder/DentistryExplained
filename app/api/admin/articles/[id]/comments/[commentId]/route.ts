@@ -1,11 +1,16 @@
+import { requireAdminAction } from '@/lib/primitives/auth-guard'
 import { NextRequest, NextResponse } from 'next/server'
 import { auth } from '@clerk/nextjs/server'
 import { createServerSupabaseClient } from '@/lib/supabase-auth'
 
 export async function PATCH(
   request: NextRequest,
-  { params }: { params: { id: string; commentId: string } }
+  _routeContext: { params: Promise<{ id: string; commentId: string }> }
 ) {
+  const params = await _routeContext.params
+  const _adminGuard = await requireAdminAction('manage_articles')
+  if (!_adminGuard.ok) return _adminGuard.response
+
   try {
     const authResult = await auth()
     if (!authResult || authResult.sessionClaims?.role !== 'admin') {
@@ -80,8 +85,12 @@ export async function PATCH(
 
 export async function DELETE(
   request: NextRequest,
-  { params }: { params: { id: string; commentId: string } }
+  _routeContext: { params: Promise<{ id: string; commentId: string }> }
 ) {
+  const params = await _routeContext.params
+  const _adminGuard = await requireAdminAction('manage_articles')
+  if (!_adminGuard.ok) return _adminGuard.response
+
   try {
     const authResult = await auth()
     if (!authResult || authResult.sessionClaims?.role !== 'admin') {

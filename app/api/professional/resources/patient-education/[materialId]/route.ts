@@ -5,8 +5,9 @@ import { generateEducationMaterialPDF } from '@/lib/pdf/education-materials'
 
 export async function GET(
   req: NextRequest,
-  { params }: { params: { materialId: string } }
+  _routeContext: { params: Promise<{ materialId: string }> }
 ) {
+  const params = await _routeContext.params
   try {
     const { userId } = await auth()
     if (!userId) {

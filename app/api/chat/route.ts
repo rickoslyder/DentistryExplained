@@ -140,7 +140,7 @@ const chatHandler = compose(
     // Build conversation history (without current message)
     const conversationHistory = recentMessages
       ?.reverse()
-      .map(msg => ({
+      .map((msg: any) => ({
         role: msg.role as 'user' | 'assistant',
         content: msg.content
       })) || []
@@ -157,7 +157,7 @@ const chatHandler = compose(
       console.log(`[Chat ${requestId}] Message flow:`, {
         recentMessagesCount: recentMessages?.length || 0,
         historyLength: conversationHistory.length,
-        messages: conversationHistory.map(msg => ({
+        messages: conversationHistory.map((msg: any) => ({
           role: msg.role,
           preview: msg.content.substring(0, 50) + '...'
         })),
@@ -182,7 +182,7 @@ const chatHandler = compose(
 
     // Get user preferences from Clerk
     const clerkUser = await currentUser()
-    const userPreferences = clerkUser?.unsafeMetadata?.settings?.aiAssistant
+    const userPreferences = (clerkUser?.unsafeMetadata as any)?.settings?.aiAssistant
     
     // Build user context for AI
     const userContext: UserContext = {
@@ -234,7 +234,7 @@ const chatHandler = compose(
             role: 'assistant',
             content: responseContent
           })
-          .then(({ error }) => {
+          .then(({ error }: { error: any }) => {
             if (error) {
               console.error(`[Chat ${requestId}] Failed to store assistant message:`, error)
             }
@@ -261,7 +261,7 @@ const chatHandler = compose(
             content,
             metadata: { searchResults, citations }
           })
-          .then(({ error }) => {
+          .then(({ error }: { error: any }) => {
             if (error) {
               console.error(`[Chat ${requestId}] Failed to store assistant message:`, error)
             }

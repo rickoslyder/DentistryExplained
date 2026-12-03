@@ -1,212 +1,216 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createServerSupabaseClient } from '@/lib/supabase-auth'
-import { ApiErrors, getRequestId } from '@/lib/api-errors'
-import { withAuth, withRateLimit, compose } from '@/lib/api-middleware'
 import { z } from 'zod'
+import { ApiErrors, getRequestId } from '@/lib/api-errors'
+import { withRateLimit, compose } from '@/lib/api-middleware'
+import { requireAdminAction } from '@/lib/primitives/auth-guard'
+import {
+  handleBoundaryError,
+  handleCorsPreflight,
+  readBoundedJson,
+} from '@/lib/primitives/api-boundary'
+import {
+  escapePostgrestFilterValue,
+  sanitizeHtmlSafe,
+} from '@/lib/primitives/sanitize'
+import {
+  MODERATION_STATUSES,
+  canRoleModerateComment,
+  normalizeModerationStatus,
+} from '@/lib/state/workflows'
 
-// Schema for updating comment
 const updateCommentSchema = z.object({
-  status: z.enum(['pending', 'approved', 'rejected', 'flagged']).optional(),
-  content: z.string().optional()
+  id: z.string().uuid().optional(),
+  status: z.enum(MODERATION_STATUSES).optional(),
+  content: z.string().max(10_000).optional(),
 })
 
-// GET /api/admin/comments - List comments with filtering
 const getCommentsHandler = compose(
-  withRateLimit(60000, 100),
-  withAuth
-)(async (request: NextRequest, context) => {
+  withRateLimit(60000, 100)
+)(async (request: NextRequest) => {
   const requestId = getRequestId(request)
-  
+
   try {
-    const supabase = context.supabase!
-    const user = context.userProfile!
-    
-    // Check if user is admin
-    if (user.role !== 'admin') {
-      return ApiErrors.forbidden('Admin access required', requestId)
-    }
-    
+    const guard = await requireAdminAction('moderate_comments', requestId)
+    if (!guard.ok) return guard.response
+
     const { searchParams } = new URL(request.url)
     const status = searchParams.get('status')
     const articleId = searchParams.get('article_id')
     const userId = searchParams.get('user_id')
     const search = searchParams.get('search')
-    const limit = parseInt(searchParams.get('limit') || '50')
-    const offset = parseInt(searchParams.get('offset') || '0')
-    
-    let query = supabase
+    const limit = Math.min(100, Math.max(1, parseInt(searchParams.get('limit') || '50', 10) || 50))
+    const offset = Math.max(0, parseInt(searchParams.get('offset') || '0', 10) || 0)
+
+    let query = guard.supabase
       .from('comments')
-      .select(`
+      .select(
+        `
         *,
         articles (title, slug),
         profiles (first_name, last_name, email, avatar_url),
         comment_reports (id, reason, status),
         _count:comment_reactions(count)
-      `, { count: 'exact' })
+      `,
+        { count: 'exact' }
+      )
       .order('created_at', { ascending: false })
       .range(offset, offset + limit - 1)
-    
-    if (status) {
+
+    if (status && (MODERATION_STATUSES as readonly string[]).includes(status)) {
       query = query.eq('status', status)
     }
-    
     if (articleId) {
       query = query.eq('article_id', articleId)
     }
-    
     if (userId) {
       query = query.eq('user_id', userId)
     }
-    
     if (search) {
-      query = query.ilike('content', `%${search}%`)
+      const escaped = escapePostgrestFilterValue(search)
+      if (escaped) {
+        query = query.ilike('content', `%${escaped}%`)
+      }
     }
-    
+
     const { data, error, count } = await query
-    
     if (error) {
       return ApiErrors.fromDatabaseError(error, 'get_comments', requestId)
     }
-    
+
     return NextResponse.json({
-      comments: data,
-      total: count,
+      comments: data || [],
+      total: count || 0,
       limit,
-      offset
+      offset,
     })
   } catch (error) {
-    return ApiErrors.internal(error, 'get_comments', requestId)
+    return handleBoundaryError(error, 'get_comments', requestId)
   }
 })
 
-// PATCH /api/admin/comments/[id] - Update comment
 const updateCommentHandler = compose(
-  withRateLimit(60000, 100),
-  withAuth
-)(async (request: NextRequest, context) => {
+  withRateLimit(60000, 100)
+)(async (request: NextRequest) => {
   const requestId = getRequestId(request)
-  
+
   try {
-    const supabase = context.supabase!
-    const user = context.userProfile!
-    
-    // Check if user is admin
-    if (user.role !== 'admin') {
-      return ApiErrors.forbidden('Admin access required', requestId)
-    }
-    
-    const body = await request.json()
-    const validatedData = updateCommentSchema.parse(body)
-    
-    // Extract comment ID from URL
+    const guard = await requireAdminAction('moderate_comments', requestId)
+    if (!guard.ok) return guard.response
+
+    const rawBody = await readBoundedJson(request)
+    const validatedData = updateCommentSchema.parse(rawBody)
+
     const url = new URL(request.url)
-    const commentId = url.pathname.split('/').pop()
-    
-    if (!commentId) {
-      return ApiErrors.validation(
-        { commentId: ['Comment ID is required'] },
-        'update_comment',
-        requestId
-      )
+    const commentId = validatedData.id || url.searchParams.get('id')
+    if (!commentId || !z.string().uuid().safeParse(commentId).success) {
+      return ApiErrors.invalidInput('Valid comment ID is required', undefined, requestId)
     }
-    
-    const { data, error } = await supabase
+
+    const { data: existing, error: fetchError } = await guard.supabase
       .from('comments')
-      .update({
-        ...validatedData,
-        updated_at: new Date().toISOString()
-      })
+      .select('id, status')
       .eq('id', commentId)
+      .single()
+
+    if (fetchError || !existing) {
+      return ApiErrors.notFound('Comment', 'update_comment', requestId)
+    }
+
+    if (validatedData.status) {
+      const currentStatus = normalizeModerationStatus(existing.status) ?? 'pending'
+      if (!canRoleModerateComment(guard.role, currentStatus, validatedData.status)) {
+        return ApiErrors.conflict(
+          `Illegal moderation transition from '${currentStatus}' to '${validatedData.status}'`,
+          undefined,
+          requestId
+        )
+      }
+    }
+
+    const updatePayload: Record<string, unknown> = {
+      updated_at: new Date().toISOString(),
+    }
+    if (validatedData.status) updatePayload.status = validatedData.status
+    if (validatedData.content !== undefined) {
+      updatePayload.content = sanitizeHtmlSafe(validatedData.content, 'user')
+    }
+
+    const { data, error } = await guard.supabase
+      .from('comments')
+      .update(updatePayload)
+      .eq('id', commentId)
+      .eq('status', existing.status)
       .select()
       .single()
-    
-    if (error) {
-      return ApiErrors.fromDatabaseError(error, 'update_comment', requestId)
+
+    if (error || !data) {
+      return ApiErrors.conflict('Comment was modified concurrently', undefined, requestId)
     }
-    
-    // Log the action
-    await supabase
+
+    await guard.supabase
       .from('activity_logs')
       .insert({
-        user_id: user.id,
+        user_id: guard.profileId,
         action: 'moderate',
         resource_type: 'comment',
         resource_id: commentId,
-        details: {
-          changes: validatedData
-        }
+        details: { changes: updatePayload },
       })
-    
+      .then(undefined, () => {})
+
     return NextResponse.json({ comment: data })
   } catch (error) {
-    if (error instanceof z.ZodError) {
-      return ApiErrors.validation(error, 'update_comment', requestId)
-    }
-    return ApiErrors.internal(error, 'update_comment', requestId)
+    return handleBoundaryError(error, 'update_comment', requestId)
   }
 })
 
-// DELETE /api/admin/comments/[id] - Delete comment
 const deleteCommentHandler = compose(
-  withRateLimit(60000, 100),
-  withAuth
-)(async (request: NextRequest, context) => {
+  withRateLimit(60000, 100)
+)(async (request: NextRequest) => {
   const requestId = getRequestId(request)
-  
+
   try {
-    const supabase = context.supabase!
-    const user = context.userProfile!
-    
-    // Check if user is admin
-    if (user.role !== 'admin') {
-      return ApiErrors.forbidden('Admin access required', requestId)
-    }
-    
-    // Extract comment ID from URL
+    const guard = await requireAdminAction('moderate_comments', requestId)
+    if (!guard.ok) return guard.response
+
     const url = new URL(request.url)
-    const commentId = url.pathname.split('/').pop()
-    
-    if (!commentId) {
-      return ApiErrors.validation(
-        { commentId: ['Comment ID is required'] },
-        'delete_comment',
-        requestId
-      )
+    const commentId = url.searchParams.get('id')
+    if (!commentId || !z.string().uuid().safeParse(commentId).success) {
+      return ApiErrors.invalidInput('Valid comment ID is required', undefined, requestId)
     }
-    
-    // Get comment details before deletion
-    const { data: comment } = await supabase
+
+    const { data: comment } = await guard.supabase
       .from('comments')
       .select('content, article_id')
       .eq('id', commentId)
       .single()
-    
-    const { error } = await supabase
+
+    const { error } = await guard.supabase
       .from('comments')
       .delete()
       .eq('id', commentId)
-    
+
     if (error) {
       return ApiErrors.fromDatabaseError(error, 'delete_comment', requestId)
     }
-    
-    // Log the action
-    await supabase
+
+    await guard.supabase
       .from('activity_logs')
       .insert({
-        user_id: user.id,
+        user_id: guard.profileId,
         action: 'delete',
         resource_type: 'comment',
         resource_id: commentId,
         details: {
           content_preview: comment?.content?.substring(0, 100),
-          article_id: comment?.article_id
-        }
+          article_id: comment?.article_id,
+        },
       })
-    
+      .then(undefined, () => {})
+
     return NextResponse.json({ success: true })
   } catch (error) {
-    return ApiErrors.internal(error, 'delete_comment', requestId)
+    return handleBoundaryError(error, 'delete_comment', requestId)
   }
 })
 
@@ -214,16 +218,6 @@ export const GET = getCommentsHandler
 export const PATCH = updateCommentHandler
 export const DELETE = deleteCommentHandler
 
-// Handle OPTIONS requests for CORS
 export async function OPTIONS(request: NextRequest) {
-  return new NextResponse(null, {
-    status: 200,
-    headers: {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, PATCH, DELETE, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-CSRF-Token, X-Requested-With, Clerk-Backend-API-URL, Clerk-Frontend-API-URL',
-      'Access-Control-Allow-Credentials': 'true',
-      'Access-Control-Max-Age': '86400',
-    }
-  })
+  return handleCorsPreflight(request, ['GET', 'PATCH', 'DELETE', 'OPTIONS'])
 }

@@ -75,9 +75,9 @@ export async function GET(request: NextRequest) {
       }
       
       practiceDetails = {
-        practiceName: verification.practice_name || userProfile.name || 'Dental Practice',
+        practiceName: verification.practice_name || userProfile.display_name || 'Dental Practice',
         practiceAddress: verification.practice_address || '123 High Street, London, UK',
-        professionalName: verification.full_name || userProfile.name || 'Dr. Professional',
+        professionalName: verification.full_name || userProfile.display_name || 'Dr. Professional',
         gdcNumber: verification.gdc_number || 'XXXXX',
       }
     }

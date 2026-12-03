@@ -5,8 +5,9 @@ import { generateConsentFormPDF } from '@/lib/pdf/consent-forms'
 
 export async function GET(
   req: NextRequest,
-  { params }: { params: { formId: string } }
+  _routeContext: { params: Promise<{ formId: string }> }
 ) {
+  const params = await _routeContext.params
   try {
     const user = await currentUser()
     if (!user) {

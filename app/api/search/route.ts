@@ -112,18 +112,20 @@ const searchHandler = compose(
           user_id: context.userId,
           category: category
         })
-        .then(({ error }) => {
-          if (error) {
+        .then(
+          ({ error }: { error: unknown }) => {
+            if (error) {
+              console.error(`[Search ${requestId}] Tracking error:`, error)
+            }
+          },
+          (error: unknown) => {
             console.error(`[Search ${requestId}] Tracking error:`, error)
           }
-        })
-        .catch(error => {
-          console.error(`[Search ${requestId}] Tracking error:`, error)
-        })
+        )
     }
     
     // Transform results to match frontend expectations
-    const transformedResults = searchResults?.map(result => ({
+    const transformedResults = searchResults?.map((result: any) => ({
       id: result.id,
       title: result.title,
       description: result.excerpt,

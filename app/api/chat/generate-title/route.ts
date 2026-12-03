@@ -67,14 +67,14 @@ Title:`
 
     try {
       // Call LiteLLM API directly
-      const response = await fetch(liteLLMConfig.apiUrl, {
+      const response = await fetch(`${liteLLMConfig.proxyUrl}/chat/completions`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${liteLLMConfig.apiKey}`,
         },
         body: JSON.stringify({
-          model: liteLLMConfig.model,
+          model: liteLLMConfig.defaultModel,
           messages: [
             {
               role: 'user',

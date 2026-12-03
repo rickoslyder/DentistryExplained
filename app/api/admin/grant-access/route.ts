@@ -1,39 +1,35 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { auth, clerkClient } from '@clerk/nextjs/server'
-import { createServerSupabaseClient } from '@/lib/supabase-auth'
+import { clerkClient } from '@clerk/nextjs/server'
+import { z } from 'zod'
+import { requireAdminAction } from '@/lib/primitives/auth-guard'
+import {
+  handleBoundaryError,
+  handleCorsPreflight,
+  readBoundedJson,
+} from '@/lib/primitives/api-boundary'
+import {
+  ASSIGNABLE_USER_ROLES,
+  canGrantRole,
+  normalizeRole,
+} from '@/lib/state/rbac'
+import { logActivity, ActivityMetadata } from '@/lib/activity-logger'
+
+const grantAccessSchema = z.object({
+  email: z.string().email().max(254),
+  role: z.enum(ASSIGNABLE_USER_ROLES).default('admin'),
+})
 
 export async function POST(req: NextRequest) {
   try {
-    // Check if the current user is an admin
-    const { userId } = await auth()
-    if (!userId) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
+    const guard = await requireAdminAction('grant_admin_access')
+    if (!guard.ok) return guard.response
 
-    const supabase = await createServerSupabaseClient()
-    
-    // Verify current user is admin
-    const { data: currentUserProfile } = await supabase
+    const rawBody = await readBoundedJson(req)
+    const { email, role } = grantAccessSchema.parse(rawBody)
+
+    const { data: targetProfile, error: profileError } = await guard.supabase
       .from('profiles')
-      .select('role')
-      .eq('clerk_id', userId)
-      .single()
-
-    if (!currentUserProfile || currentUserProfile.role !== 'admin') {
-      return NextResponse.json({ error: 'Admin access required' }, { status: 403 })
-    }
-
-    // Get the target user email from request
-    const { email, role = 'admin' } = await req.json()
-    
-    if (!email) {
-      return NextResponse.json({ error: 'Email is required' }, { status: 400 })
-    }
-
-    // Find user in Supabase by email
-    const { data: targetProfile, error: profileError } = await supabase
-      .from('profiles')
-      .select('clerk_id, user_type')
+      .select('id, clerk_id, role, user_type')
       .eq('email', email)
       .single()
 
@@ -41,61 +37,69 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'User not found' }, { status: 404 })
     }
 
-    // Update Clerk publicMetadata
-    try {
-      await clerkClient.users.updateUserMetadata(targetProfile.clerk_id, {
-        publicMetadata: {
-          userType: 'professional', // Admin must be professional
-          role: role
-        }
-      })
-    } catch (clerkError) {
-      console.error('Error updating Clerk metadata:', clerkError)
-      return NextResponse.json({ error: 'Failed to update Clerk metadata' }, { status: 500 })
+    const targetCanonicalRole = normalizeRole(role, targetProfile.user_type)
+    const isSelf = targetProfile.clerk_id === guard.clerkUserId
+
+    if (!canGrantRole(guard.role, targetCanonicalRole, isSelf)) {
+      return NextResponse.json(
+        { error: 'Role assignment denied by access control policy' },
+        { status: 400 }
+      )
     }
 
-    // Update Supabase profile
-    const { error: updateError } = await supabase
-      .from('profiles')
-      .update({ 
-        role: role,
-        user_type: 'professional',
-        updated_at: new Date().toISOString()
+    const nextUserType = role === 'admin' || role === 'editor' ? 'professional' : (targetProfile.user_type || 'patient')
+    const client = await clerkClient()
+
+    try {
+      await client.users.updateUserMetadata(targetProfile.clerk_id, {
+        publicMetadata: {
+          userType: nextUserType,
+          role,
+        },
       })
-      .eq('email', email)
+    } catch (clerkError) {
+      console.error('Error updating Clerk metadata:', clerkError instanceof Error ? clerkError.message : 'Unknown error')
+      return NextResponse.json({ error: 'Failed to update identity provider metadata' }, { status: 500 })
+    }
+
+    const { error: updateError } = await guard.supabase
+      .from('profiles')
+      .update({
+        role,
+        user_type: nextUserType,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', targetProfile.id)
 
     if (updateError) {
-      console.error('Error updating Supabase profile:', updateError)
-      // Try to rollback Clerk changes
-      await clerkClient.users.updateUserMetadata(targetProfile.clerk_id, {
+      console.error('Error updating Supabase profile:', updateError.message)
+      await client.users.updateUserMetadata(targetProfile.clerk_id, {
         publicMetadata: {
-          userType: targetProfile.user_type,
-          role: 'user'
-        }
-      })
+          userType: targetProfile.user_type || 'patient',
+          role: targetProfile.role || 'user',
+        },
+      }).catch(() => {})
       return NextResponse.json({ error: 'Failed to update profile' }, { status: 500 })
     }
 
-    return NextResponse.json({ 
-      success: true, 
-      message: `Successfully granted ${role} access to ${email}` 
+    await logActivity({
+      userId: guard.profileId,
+      action: 'role_change',
+      resourceType: 'user',
+      resourceId: targetProfile.id,
+      resourceName: email,
+      metadata: ActivityMetadata.roleChange(targetProfile.role || 'user', role),
+    }).catch(() => {})
+
+    return NextResponse.json({
+      success: true,
+      message: `Successfully updated role to ${role}`,
     })
   } catch (error) {
-    console.error('Grant access error:', error)
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+    return handleBoundaryError(error, 'admin-grant-access')
   }
 }
 
-// Handle OPTIONS requests for CORS
 export async function OPTIONS(request: NextRequest) {
-  return new NextResponse(null, {
-    status: 200,
-    headers: {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-CSRF-Token, X-Requested-With, Clerk-Backend-API-URL, Clerk-Frontend-API-URL',
-      'Access-Control-Allow-Credentials': 'true',
-      'Access-Control-Max-Age': '86400',
-    }
-  })
+  return handleCorsPreflight(request, ['POST', 'OPTIONS'])
 }

@@ -1,118 +1,88 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createServerSupabaseClient } from '@/lib/supabase-auth'
 import { z } from 'zod'
 import { ApiErrors } from '@/lib/api-errors'
+import { requireAdminAction } from '@/lib/primitives/auth-guard'
+import {
+  handleBoundaryError,
+  handleCorsPreflight,
+  readBoundedJson,
+} from '@/lib/primitives/api-boundary'
+import { buildSafePostgrestIlikeOr } from '@/lib/primitives/sanitize'
 
 const glossaryTermSchema = z.object({
-  term: z.string().min(1),
-  definition: z.string().min(1),
-  pronunciation: z.string().optional(),
-  also_known_as: z.array(z.string()).optional(),
-  related_terms: z.array(z.string()).optional(),
-  category: z.string().optional(),
+  term: z.string().min(1).max(200),
+  definition: z.string().min(1).max(5000),
+  pronunciation: z.string().max(200).optional(),
+  also_known_as: z.array(z.string().max(200)).max(20).optional(),
+  related_terms: z.array(z.string().max(200)).max(20).optional(),
+  category: z.string().max(100).optional(),
   difficulty: z.enum(['basic', 'advanced']).optional(),
-  example: z.string().optional()
+  example: z.string().max(2000).optional(),
 })
 
-// GET - List all terms with optional filtering
 export async function GET(request: NextRequest) {
   try {
-    const supabase = await createServerSupabaseClient()
-    
-    // Check admin status
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('role')
-      .single()
-    
-    if (profile?.role !== 'admin') {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 403 })
-    }
-    
+    const guard = await requireAdminAction('manage_glossary')
+    if (!guard.ok) return guard.response
+
     const searchParams = request.nextUrl.searchParams
     const search = searchParams.get('search')
     const category = searchParams.get('category')
     const difficulty = searchParams.get('difficulty')
-    
-    let query = supabase
+
+    let query = guard.supabase
       .from('glossary_terms')
       .select('*')
       .order('term')
-    
-    if (search) {
-      query = query.or(`term.ilike.%${search}%,definition.ilike.%${search}%`)
+
+    const safeOr = buildSafePostgrestIlikeOr(['term', 'definition'], search)
+    if (safeOr) {
+      query = query.or(safeOr)
     }
-    
+
     if (category) {
       query = query.eq('category', category)
     }
-    
-    if (difficulty) {
+
+    if (difficulty && (difficulty === 'basic' || difficulty === 'advanced')) {
       query = query.eq('difficulty', difficulty)
     }
-    
+
     const { data, error } = await query
-    
     if (error) {
-      return ApiErrors.databaseError(error)
+      return ApiErrors.fromDatabaseError(error, 'admin-glossary-list')
     }
-    
+
     return NextResponse.json({ terms: data || [] })
-    
   } catch (error) {
-    return ApiErrors.internalError('admin-glossary-list', error)
+    return handleBoundaryError(error, 'admin-glossary-list')
   }
 }
 
-// POST - Create new term
 export async function POST(request: NextRequest) {
   try {
-    const supabase = await createServerSupabaseClient()
-    
-    // Check admin status
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('role')
-      .single()
-    
-    if (profile?.role !== 'admin') {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 403 })
-    }
-    
-    const body = await request.json()
-    const validation = glossaryTermSchema.safeParse(body)
-    
-    if (!validation.success) {
-      return ApiErrors.validationError(validation.error)
-    }
-    
-    const { data, error } = await supabase
+    const guard = await requireAdminAction('manage_glossary')
+    if (!guard.ok) return guard.response
+
+    const body = await readBoundedJson(request)
+    const validated = glossaryTermSchema.parse(body)
+
+    const { data, error } = await guard.supabase
       .from('glossary_terms')
-      .insert(validation.data)
+      .insert(validated)
       .select()
       .single()
-    
+
     if (error) {
-      return ApiErrors.databaseError(error)
+      return ApiErrors.fromDatabaseError(error, 'admin-glossary-create')
     }
-    
-    return NextResponse.json({ term: data })
-    
+
+    return NextResponse.json({ term: data }, { status: 201 })
   } catch (error) {
-    return ApiErrors.internalError('admin-glossary-create', error)
+    return handleBoundaryError(error, 'admin-glossary-create')
   }
 }
 
-// Handle OPTIONS requests for CORS
 export async function OPTIONS(request: NextRequest) {
-  return new NextResponse(null, {
-    status: 200,
-    headers: {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-CSRF-Token, X-Requested-With, Clerk-Backend-API-URL, Clerk-Frontend-API-URL',
-      'Access-Control-Allow-Credentials': 'true',
-      'Access-Control-Max-Age': '86400',
-    }
-  })
+  return handleCorsPreflight(request, ['GET', 'POST', 'OPTIONS'])
 }

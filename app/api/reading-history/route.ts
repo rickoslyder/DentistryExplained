@@ -106,7 +106,7 @@ const getReadingHistoryHandler = withAuth(async (request: NextRequest, context) 
   }
 
   const { data: history, error, count } = await query
-    .range(offset, offset + limit - 1)
+    .range(offset ?? 0, (offset ?? 0) + (limit ?? 20) - 1)
 
   if (error) {
     return mapDatabaseError(error, 'fetch_reading_history', context.requestId)
@@ -132,7 +132,7 @@ const getReadingHistoryHandler = withAuth(async (request: NextRequest, context) 
     total: count || 0,
     limit,
     offset,
-    hasMore: (count || 0) > offset + limit
+    hasMore: (count || 0) > (offset ?? 0) + (limit ?? 20)
   })
 })
 

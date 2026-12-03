@@ -28,7 +28,7 @@ const suggestionsHandler = compose(
 
     // Get user preferences
     const clerkUser = await currentUser()
-    const userPreferences = clerkUser?.unsafeMetadata?.settings?.aiAssistant
+    const userPreferences = (clerkUser?.unsafeMetadata as any)?.settings?.aiAssistant
 
     // Build user context for AI
     const userContext = {

@@ -1,3 +1,4 @@
+import { requireAdminAction } from '@/lib/primitives/auth-guard'
 import { NextRequest, NextResponse } from 'next/server'
 import { auth } from '@clerk/nextjs/server'
 import { ApiErrors } from '@/lib/api-errors'
@@ -5,8 +6,12 @@ import { createRouteSupabaseClient } from '@/lib/supabase-auth'
 
 export async function GET(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  _routeContext: { params: Promise<{ id: string }> }
 ) {
+  const params = await _routeContext.params
+  const _adminGuard = await requireAdminAction('manage_articles')
+  if (!_adminGuard.ok) return _adminGuard.response
+
   try {
     const { userId } = await auth()
     if (!userId) {
