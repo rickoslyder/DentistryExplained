@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import ts from 'typescript'
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const EXTENSIONS = ['.ts', '.tsx', '.mts', '.mjs', '.js', '.cjs']
@@ -57,6 +58,47 @@ export async function resolve(specifier, context, nextResolve) {
   } catch (err) {
     if (err && err.code === 'ERR_MODULE_NOT_FOUND' && !specifier.endsWith('.js')) {
       return nextResolve(specifier + '.js', context)
+    }
+    throw err
+  }
+}
+
+export async function load(url, context, nextLoad) {
+  if (
+    url.startsWith('file:') &&
+    (url.endsWith('.ts') || url.endsWith('.tsx')) &&
+    !url.includes('/node_modules/')
+  ) {
+    const filePath = fileURLToPath(url)
+    const source = fs.readFileSync(filePath, 'utf8')
+    const { outputText } = ts.transpileModule(source, {
+      fileName: filePath,
+      compilerOptions: {
+        module: ts.ModuleKind.ESNext,
+        target: ts.ScriptTarget.ES2022,
+        jsx: ts.JsxEmit.ReactJSX,
+        esModuleInterop: true,
+      },
+    })
+    return {
+      format: 'module',
+      source: outputText,
+      shortCircuit: true,
+    }
+  }
+
+  try {
+    return await nextLoad(url, context)
+  } catch (err) {
+    if (
+      url.startsWith('file:') &&
+      url.endsWith('.json') &&
+      err?.code === 'ERR_IMPORT_ATTRIBUTE_MISSING'
+    ) {
+      return nextLoad(url, {
+        ...context,
+        importAttributes: { ...(context.importAttributes || {}), type: 'json' },
+      })
     }
     throw err
   }
