@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { supabaseAdmin } from '@/lib/supabase'
 import { getCachedSearch, setCachedSearch, cleanExpiredCache as cleanDbCache } from './web-search-cache'
 import { ResearchService } from './research'
+import { safeFetch } from '@/lib/primitives/http-safe'
 
 // Search result schemas
 export const searchResultSchema = z.object({
@@ -45,14 +46,18 @@ export interface SearchOptions {
 // Cache configuration
 const CACHE_TTL_HOURS = 24 // 24 hours
 
-// Set up automatic database cache cleanup every hour
-if (typeof global !== 'undefined' && !global.webSearchCacheCleanupInterval) {
-  global.webSearchCacheCleanupInterval = setInterval(async () => {
+// Set up automatic database cache cleanup every hour (unref so it does not keep Node alive)
+if (typeof global !== 'undefined' && !(global as any).webSearchCacheCleanupInterval) {
+  const timer = setInterval(async () => {
     const deletedCount = await cleanDbCache()
     if (deletedCount > 0) {
       console.log(`Cleaned ${deletedCount} expired cache entries`)
     }
-  }, 60 * 60 * 1000) // Run every hour
+  }, 60 * 60 * 1000)
+  if (typeof timer.unref === 'function') {
+    timer.unref()
+  }
+  ;(global as any).webSearchCacheCleanupInterval = timer
 }
 
 // Determine which API to use based on query intent
@@ -142,8 +147,10 @@ async function searchWithPerplexity(
       requestBody.search_recency_filter = 'week'
     }
 
-    const response = await fetch('https://api.perplexity.ai/chat/completions', {
+    const response = await safeFetch('https://api.perplexity.ai/chat/completions', {
       method: 'POST',
+      allowedHosts: ['api.perplexity.ai'],
+      timeoutMs: 25_000,
       headers: {
         'Authorization': `Bearer ${apiKey}`,
         'Content-Type': 'application/json'
@@ -261,8 +268,10 @@ async function searchWithExa(
       ]
     }
 
-    const response = await fetch('https://api.exa.ai/search', {
+    const response = await safeFetch('https://api.exa.ai/search', {
       method: 'POST',
+      allowedHosts: ['api.exa.ai'],
+      timeoutMs: 25_000,
       headers: {
         'x-api-key': apiKey,
         'Content-Type': 'application/json'
@@ -337,7 +346,9 @@ async function searchWithGPTResearcher(
       reportType: 'research_report',
       sourcesCount: options.maxResults || 10,
       focusMedical: options.searchType === 'medical' || options.searchType === 'academic',
-      includeCitations: true
+      includeCitations: true,
+      audience: options.searchType === 'medical' || options.searchType === 'academic' ? 'professional' : 'general',
+      readingLevel: 'intermediate',
     })
 
     // Convert research sources to search results
@@ -417,7 +428,7 @@ export async function webSearch(
     }
 
     // Cache the results in database
-    await setCachedSearch(cacheKey, response, provider, CACHE_TTL_HOURS)
+    await setCachedSearch(cacheKey, response, provider === 'perplexity' ? 'perplexity' : 'exa', CACHE_TTL_HOURS)
 
     // Track the search if user/session provided
     if (userId || sessionId) {

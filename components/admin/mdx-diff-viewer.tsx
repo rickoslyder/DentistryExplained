@@ -322,7 +322,7 @@ export function MDXDiffViewer({ revisions, currentContent, onRevert }: MDXDiffVi
           <div className="space-y-2">
             <Label>Compare with revision:</Label>
             <Select
-              value={selectedRevision}
+              value={selectedRevision ?? undefined}
               onValueChange={setSelectedRevision}
             >
               <SelectTrigger>

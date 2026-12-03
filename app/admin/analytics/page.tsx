@@ -1,4 +1,5 @@
 import { createServerSupabaseClient } from '@/lib/supabase-auth'
+import { requireAdminPageAction } from '@/lib/primitives/auth-guard'
 import { AnalyticsDashboard } from '@/components/admin/analytics-dashboard'
 import { EnhancedAnalyticsDashboard } from '@/components/admin/analytics-dashboard-enhanced'
 import { EnhancedAnalyticsDashboardLive } from '@/components/admin/analytics-dashboard-enhanced-live'
@@ -82,7 +83,7 @@ async function getAnalyticsDataOptimized(days: number = 7) {
   ])
   
   // Process daily views data
-  const dailyViews = dailyViewsData.data?.map(row => ({
+  const dailyViews = dailyViewsData.data?.map((row: any) => ({
     date: format(new Date(row.view_date), 'MMM d'),
     views: row.view_count
   })) || []
@@ -107,12 +108,15 @@ async function getAnalyticsDataOptimized(days: number = 7) {
     },
     dailyViews,
     popularArticles: topArticlesData.data || [],
-    recentActivity: recentSessionsData.data?.map(session => ({
-      id: session.id,
-      userEmail: session.profiles?.email || 'Unknown',
-      userType: session.profiles?.user_type || 'Unknown',
-      createdAt: session.created_at
-    })) || [],
+    recentActivity: recentSessionsData.data?.map((session: any) => {
+      const profile = Array.isArray(session.profiles) ? session.profiles[0] : session.profiles
+      return {
+        id: session.id,
+        userEmail: profile?.email || 'Unknown',
+        userType: profile?.user_type || 'Unknown',
+        createdAt: session.created_at
+      }
+    }) || [],
     topSearches
   }
 }
@@ -180,7 +184,7 @@ async function getEnhancedAnalyticsDataOptimized(days: number = 7) {
     : 0
   
   // Process content performance
-  const contentPerformance = performanceData.data?.map(article => ({
+  const contentPerformance = performanceData.data?.map((article: any) => ({
     id: article.article_id,
     title: article.title,
     category: article.category,
@@ -234,6 +238,7 @@ async function getEnhancedAnalyticsDataOptimized(days: number = 7) {
 }
 
 export default async function AnalyticsPage({ searchParams }: PageProps) {
+  await requireAdminPageAction('view_analytics')
   const params = await searchParams
   const days = parseInt(params.days || '7')
   const enhancedData = await getEnhancedAnalyticsDataOptimized(days)

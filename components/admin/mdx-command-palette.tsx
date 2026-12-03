@@ -52,7 +52,10 @@ export function MDXCommandPalette({ open, onOpenChange, onCommand }: CommandPale
     setSearch('')
   }, [onCommand, onOpenChange])
 
-  const commands = [
+  const commands: Array<{
+    group: string
+    items: Array<{ icon: typeof Bold; label: string; command: string; shortcut?: string }>
+  }> = [
     // Text Formatting
     {
       group: 'Text Formatting',

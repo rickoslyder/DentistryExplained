@@ -209,7 +209,7 @@ export default function ConsentFormsPage() {
       analytics.track('consent_form_download_error', {
         form_id: formId,
         form_title: title,
-        error_message: error.message,
+        error_message: error instanceof Error ? error.message : String(error),
       })
       // In production, show toast notification
     }
@@ -243,7 +243,7 @@ export default function ConsentFormsPage() {
       analytics.track('consent_form_preview_error', {
         form_id: formId,
         form_title: title,
-        error_message: error.message,
+        error_message: error instanceof Error ? error.message : String(error),
       })
       // In production, show toast notification
     }

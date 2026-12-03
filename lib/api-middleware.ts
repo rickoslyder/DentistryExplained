@@ -1,106 +1,117 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { auth, currentUser } from '@clerk/nextjs/server'
+import { auth } from '@clerk/nextjs/server'
 import { createServerSupabaseClient, getCurrentUserProfile } from '@/lib/supabase-auth'
 import { ApiErrors, getRequestId } from './api-errors'
 import { UserProfile } from '@/types/user'
 import { validateCSRF } from '@/lib/csrf'
+import {
+  buildCorsHeaders,
+  handleBoundaryError,
+  handleCorsPreflight,
+  readBoundedBytes,
+} from '@/lib/primitives/api-boundary'
+import { canRolePerform, normalizeRole } from '@/lib/state/rbac'
+import type { AdminAction, CanonicalRole } from '@/lib/state/rbac'
+import { SECURITY_LIMITS } from '@/lib/state/security-policy'
 export { withAudit } from './api-middleware/audit'
 
-// Type for API handler with context
 export type ApiHandler<T = any> = (
   request: NextRequest,
   context: ApiContext & { params?: Promise<any> }
-) => Promise<NextResponse<T>>
+) => Promise<NextResponse<any>>
 
-// Context passed to API handlers
 export interface ApiContext {
   userId: string
   userProfile: UserProfile
+  role: CanonicalRole
   supabase: Awaited<ReturnType<typeof createServerSupabaseClient>>
   requestId: string
 }
 
-// Wrapper for authenticated routes
+function applySafeCorsHeaders(response: NextResponse, request: NextRequest, allowedOrigins?: string[]) {
+  const cors = buildCorsHeaders(request, ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'], allowedOrigins)
+  for (const [k, v] of Object.entries(cors)) {
+    if (!response.headers.has(k)) {
+      response.headers.set(k, v)
+    }
+  }
+  return response
+}
+
 export function withAuth<T = any>(
   handler: ApiHandler<T>,
   options?: {
     requireProfile?: boolean
-    requireRole?: 'admin' | 'professional'
+    requireRole?: 'admin' | 'professional' | 'editor' | 'moderator'
+    requireAction?: AdminAction
   }
 ): (request: NextRequest, routeContext?: any) => Promise<NextResponse> {
   return async (request: NextRequest, routeContext?: any) => {
-    // Handle OPTIONS requests for CORS preflight
     if (request.method === 'OPTIONS') {
-      return new NextResponse(null, {
-        status: 200,
-        headers: {
-          'Access-Control-Allow-Origin': '*',
-          'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-          'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-CSRF-Token, X-Requested-With, Clerk-Backend-API-URL, Clerk-Frontend-API-URL',
-          'Access-Control-Allow-Credentials': 'true',
-          'Access-Control-Max-Age': '86400',
-        }
-      })
+      return handleCorsPreflight(request)
     }
 
+    const requestId = getRequestId(request)
+
     try {
-      // Check authentication
       const { userId } = await auth()
       if (!userId) {
-        console.error('[withAuth] No userId from Clerk auth')
-        return ApiErrors.unauthorized()
+        return ApiErrors.unauthorized('Unauthorized', requestId)
       }
-      
-      console.log('[withAuth] Authenticated userId:', userId)
 
-      // Get user profile if needed
       let userProfile: UserProfile | null = null
-      if (options?.requireProfile !== false) {
+      let canonicalRole: CanonicalRole = 'patient'
+
+      if (options?.requireProfile !== false || options?.requireRole || options?.requireAction) {
         userProfile = await getCurrentUserProfile()
         if (!userProfile) {
-          console.error('[withAuth] Failed to get user profile for userId:', userId)
-          return ApiErrors.notFound('User profile')
+          return ApiErrors.forbidden('User profile not found', requestId)
         }
-        
-        console.log('[withAuth] Got user profile:', userProfile.id)
 
-        // Check role if specified
+        canonicalRole = normalizeRole(userProfile.role, userProfile.user_type)
+
+        if (options?.requireAction && !canRolePerform(canonicalRole, options.requireAction)) {
+          return ApiErrors.forbidden('Insufficient permissions', requestId)
+        }
+
         if (options?.requireRole) {
-          if (options.requireRole === 'admin' && userProfile.role !== 'admin') {
-            return ApiErrors.forbidden('Admin access required')
+          if (options.requireRole === 'admin' && canonicalRole !== 'admin') {
+            return ApiErrors.forbidden('Admin access required', requestId)
           }
-          if (options.requireRole === 'professional' && 
-              userProfile.role !== 'professional' && 
-              userProfile.role !== 'admin') {
-            return ApiErrors.forbidden('Professional access required')
+          if (options.requireRole === 'editor' && canonicalRole !== 'admin' && canonicalRole !== 'editor') {
+            return ApiErrors.forbidden('Editor access required', requestId)
+          }
+          if (options.requireRole === 'moderator' && canonicalRole !== 'admin' && canonicalRole !== 'moderator') {
+            return ApiErrors.forbidden('Moderator access required', requestId)
+          }
+          if (
+            options.requireRole === 'professional' &&
+            canonicalRole !== 'professional' &&
+            canonicalRole !== 'admin' &&
+            userProfile.user_type !== 'professional'
+          ) {
+            return ApiErrors.forbidden('Professional access required', requestId)
           }
         }
       }
 
-      // Create context
       const context: ApiContext & { params?: Promise<any> } = {
         userId,
         userProfile: userProfile!,
+        role: canonicalRole,
         supabase: await createServerSupabaseClient(),
-        requestId: `req_${Date.now()}_${Math.random().toString(36).substring(7)}`,
-        ...(routeContext || {})
+        requestId,
+        ...(routeContext || {}),
       }
 
-      // Call handler
       const response = await handler(request, context)
-      
-      // Add CORS headers to response
-      response.headers.set('Access-Control-Allow-Origin', '*')
-      response.headers.set('Access-Control-Allow-Credentials', 'true')
-      
-      return response
+      return applySafeCorsHeaders(response, request)
     } catch (error) {
-      return ApiErrors.internal(error, 'authentication')
+      return handleBoundaryError(error, 'withAuth', requestId)
     }
   }
 }
 
-// Wrapper for public routes with optional auth
 export function withOptionalAuth<T = any>(
   handler: (
     request: NextRequest,
@@ -108,25 +119,17 @@ export function withOptionalAuth<T = any>(
   ) => Promise<NextResponse<T>>
 ): (request: NextRequest) => Promise<NextResponse> {
   return async (request: NextRequest) => {
-    // Handle OPTIONS requests for CORS preflight
     if (request.method === 'OPTIONS') {
-      return new NextResponse(null, {
-        status: 200,
-        headers: {
-          'Access-Control-Allow-Origin': '*',
-          'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-          'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-CSRF-Token, X-Requested-With, Clerk-Backend-API-URL, Clerk-Frontend-API-URL',
-          'Access-Control-Allow-Credentials': 'true',
-          'Access-Control-Max-Age': '86400',
-        }
-      })
+      return handleCorsPreflight(request)
     }
+
+    const requestId = getRequestId(request)
 
     try {
       const { userId } = await auth()
       const context: Partial<ApiContext> = {
         supabase: await createServerSupabaseClient(),
-        requestId: `req_${Date.now()}_${Math.random().toString(36).substring(7)}`
+        requestId,
       }
 
       if (userId) {
@@ -134,36 +137,37 @@ export function withOptionalAuth<T = any>(
         const userProfile = await getCurrentUserProfile()
         if (userProfile) {
           context.userProfile = userProfile
+          context.role = normalizeRole(userProfile.role, userProfile.user_type)
         }
       }
 
       const response = await handler(request, context)
-      
-      // Add CORS headers to response
-      response.headers.set('Access-Control-Allow-Origin', '*')
-      response.headers.set('Access-Control-Allow-Credentials', 'true')
-      
-      return response
+      return applySafeCorsHeaders(response, request)
     } catch (error) {
-      return ApiErrors.internal(error, 'optional auth')
+      return handleBoundaryError(error, 'withOptionalAuth', requestId)
     }
   }
 }
 
-// Re-export rate limiting from dedicated module
 export { withRateLimit, rateLimiters, getRateLimitStats } from './rate-limiter'
 
-// Request body size limit
-export function withBodyLimit(maxSizeBytes: number = 1048576) { // 1MB default
+/**
+ * Streaming request body byte limit middleware.
+ * Reads a cloned request stream via request.body.getReader() to enforce hard byte caps
+ * even for chunked transfer encoding without Content-Length headers.
+ */
+export function withBodyLimit(maxSizeBytes: number = SECURITY_LIMITS.jsonDefaultBytes) {
   return <T extends (...args: any[]) => any>(handler: T): T => {
     return (async (...args: Parameters<T>) => {
       const request = args[0] as NextRequest
-      
-      const contentLength = request.headers.get('content-length')
-      if (contentLength && parseInt(contentLength) > maxSizeBytes) {
-        return ApiErrors.invalidInput(
-          `Request body too large. Maximum size: ${maxSizeBytes} bytes`
-        )
+      const requestId = getRequestId(request)
+
+      if (request.method !== 'GET' && request.method !== 'HEAD' && request.method !== 'OPTIONS') {
+        try {
+          await readBoundedBytes(request.clone(), maxSizeBytes)
+        } catch (error) {
+          return handleBoundaryError(error, 'withBodyLimit', requestId)
+        }
       }
 
       return handler(...args)
@@ -171,59 +175,35 @@ export function withBodyLimit(maxSizeBytes: number = 1048576) { // 1MB default
   }
 }
 
-// CORS helper for specific routes
 export function withCORS(
-  allowedOrigins: string[] = ['*'],
-  allowedMethods: string[] = ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS']
+  allowedOrigins?: string[],
+  allowedMethods: string[] = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']
 ) {
+  // Never honor wildcard '*' for credentialed API routes
+  const safeOrigins =
+    allowedOrigins && !allowedOrigins.includes('*') ? allowedOrigins : undefined
+
   return <T extends (...args: any[]) => any>(handler: T): T => {
     return (async (...args: Parameters<T>) => {
       const request = args[0] as NextRequest
-      const origin = request.headers.get('origin') || ''
 
-      // Handle preflight
       if (request.method === 'OPTIONS') {
-        const headers = new Headers({
-          'Access-Control-Allow-Methods': allowedMethods.join(', '),
-          'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-CSRF-Token, X-Requested-With, Clerk-Backend-API-URL, Clerk-Frontend-API-URL',
-          'Access-Control-Max-Age': '86400',
-          'Access-Control-Allow-Credentials': 'true'
+        return new NextResponse(null, {
+          status: 204,
+          headers: buildCorsHeaders(request, allowedMethods, safeOrigins),
         })
-
-        // Set origin header based on allowed origins
-        if (allowedOrigins.includes('*')) {
-          headers.set('Access-Control-Allow-Origin', '*')
-        } else if (allowedOrigins.includes(origin)) {
-          headers.set('Access-Control-Allow-Origin', origin)
-          headers.set('Vary', 'Origin')
-        }
-
-        return new NextResponse(null, { status: 200, headers })
       }
 
       const response = await handler(...args)
-      
-      // Add CORS headers to response
-      if (allowedOrigins.includes('*')) {
-        response.headers.set('Access-Control-Allow-Origin', '*')
-      } else if (allowedOrigins.includes(origin)) {
-        response.headers.set('Access-Control-Allow-Origin', origin)
-        response.headers.set('Vary', 'Origin')
-      }
-      
-      response.headers.set('Access-Control-Allow-Credentials', 'true')
-
-      return response
+      return applySafeCorsHeaders(response, request, safeOrigins)
     }) as T
   }
 }
 
-// CSRF protection middleware
 export function withCSRF<T extends (...args: any[]) => any>(handler: T): T {
   return (async (...args: Parameters<T>) => {
     const request = args[0] as NextRequest
-    
-    // Skip CSRF check for safe methods
+
     if (['GET', 'HEAD', 'OPTIONS'].includes(request.method)) {
       return handler(...args)
     }
@@ -242,11 +222,15 @@ export function withCSRF<T extends (...args: any[]) => any>(handler: T): T {
   }) as T
 }
 
-// Compose multiple middleware
-export function compose<T extends (...args: any[]) => any>(
-  ...middleware: Array<(handler: T) => T>
-): (handler: T) => T {
-  return (handler: T) => {
-    return middleware.reduceRight((acc, fn) => fn(acc), handler)
+export function compose(
+  ...middleware: Array<(handler: any) => any>
+): (
+  handler: (
+    request: NextRequest,
+    context: ApiContext & { params?: Promise<any> }
+  ) => Promise<NextResponse>
+) => (request: NextRequest, routeContext?: any) => Promise<NextResponse> {
+  return (handler) => {
+    return middleware.reduceRight((acc, fn) => fn(acc), handler as any)
   }
 }

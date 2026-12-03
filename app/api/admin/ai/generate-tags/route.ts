@@ -1,7 +1,12 @@
+import { requireAdminAction } from '@/lib/primitives/auth-guard'
+import {
+  handleBoundaryError,
+  readBoundedJson,
+  safeJsonParse,
+} from '@/lib/primitives/api-boundary'
+import { buildConfiguredProxyFetchOptions, safeFetch } from '@/lib/primitives/http-safe'
 import { NextRequest, NextResponse } from 'next/server'
-import { auth } from '@clerk/nextjs/server'
 import { ApiErrors } from '@/lib/api-errors'
-import { createRouteSupabaseClient } from '@/lib/supabase-auth'
 import { z } from 'zod'
 
 const GenerateTagsSchema = z.object({
@@ -15,25 +20,11 @@ const GenerateTagsSchema = z.object({
 })
 
 export async function POST(request: NextRequest) {
+  const guard = await requireAdminAction('use_admin_ai')
+  if (!guard.ok) return guard.response
+
   try {
-    const { userId } = await auth()
-    if (!userId) {
-      return ApiErrors.unauthorized()
-    }
-
-    const supabase = await createRouteSupabaseClient()
-    
-    const { data: profile, error: profileError } = await supabase
-      .from('profiles')
-      .select('role')
-      .eq('clerk_id', userId)
-      .single()
-
-    if (profileError || profile?.role !== 'admin') {
-      return ApiErrors.forbidden('Admin access required')
-    }
-
-    const body = await request.json()
+    const body = await readBoundedJson(request)
     const validatedData = GenerateTagsSchema.parse(body)
 
     // Build context from available metadata
@@ -85,33 +76,38 @@ ${context}
 Return ONLY the tags as a JSON array of strings, no explanation.`
     }
 
-    // Call LiteLLM proxy
-    const response = await fetch(`${process.env.LITELLM_PROXY_URL}/v1/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${process.env.LITELLM_API_KEY}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: 'gemini-2.5-flash',
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt }
-        ],
-        temperature: 0.7,
-        max_tokens: 200,
-        response_format: { type: 'json_object' }
-      }),
-    })
+    // Call LiteLLM proxy via SSRF-hardened safeFetch
+    const proxyUrl = process.env.LITELLM_PROXY_URL || ''
+    const response = await safeFetch(
+      `${proxyUrl}/v1/chat/completions`,
+      buildConfiguredProxyFetchOptions(proxyUrl, {
+        method: 'POST',
+        timeoutMs: 30_000,
+        signal: request.signal,
+        headers: {
+          'Authorization': `Bearer ${process.env.LITELLM_API_KEY}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: 'gemini-2.5-flash',
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userPrompt }
+          ],
+          temperature: 0.7,
+          max_tokens: 200,
+          response_format: { type: 'json_object' }
+        }),
+      })
+    )
 
     if (!response.ok) {
-      const error = await response.text()
-      console.error('LiteLLM error:', error)
+      console.error('LiteLLM error:', response.status)
       throw new Error('Failed to generate tags')
     }
 
-    const result = await response.json()
-    const aiResponse = result.choices[0]?.message?.content
+    const result = await response.json() as any
+    const aiResponse = result.choices?.[0]?.message?.content
 
     if (!aiResponse) {
       throw new Error('No response from AI')
@@ -120,7 +116,7 @@ Return ONLY the tags as a JSON array of strings, no explanation.`
     // Parse the response
     let tags: string[] = []
     try {
-      const parsed = JSON.parse(aiResponse)
+      const parsed = safeJsonParse<any>(aiResponse)
       if (Array.isArray(parsed)) {
         tags = parsed
       } else if (parsed.tags && Array.isArray(parsed.tags)) {
@@ -128,8 +124,8 @@ Return ONLY the tags as a JSON array of strings, no explanation.`
       } else {
         throw new Error('Invalid response format')
       }
-    } catch (e) {
-      console.error('Failed to parse AI response:', aiResponse)
+    } catch {
+      console.error('Failed to parse AI tag response')
       throw new Error('Failed to parse tag suggestions')
     }
 
@@ -157,10 +153,6 @@ Return ONLY the tags as a JSON array of strings, no explanation.`
     })
 
   } catch (error) {
-    if (error instanceof z.ZodError) {
-      return ApiErrors.validation(error)
-    }
-    
-    return ApiErrors.internal(error, 'tag-generation')
+    return handleBoundaryError(error, 'admin-ai-generate-tags')
   }
 }

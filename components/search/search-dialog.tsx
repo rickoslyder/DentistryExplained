@@ -38,7 +38,8 @@ interface TrendingSearch {
 
 export function SearchDialog({ open, onOpenChange }: SearchDialogProps) {
   const router = useRouter()
-  const { trackSearch, trackClick } = useAnalytics()
+  const analytics = useAnalytics()
+  const { trackSearch, trackClick } = analytics
   const [query, setQuery] = useState("")
   const [results, setResults] = useState<SearchResult[]>([])
   const [suggestions, setSuggestions] = useState<SearchSuggestion[]>([])

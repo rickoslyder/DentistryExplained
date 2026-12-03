@@ -1,3 +1,4 @@
+import { requireAdminPageAction } from '@/lib/primitives/auth-guard'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { RateLimitMonitor } from '@/components/admin/rate-limit-monitor'
 import { ActivityLogsMonitor } from '@/components/admin/activity-logs-monitor'
@@ -7,7 +8,8 @@ import { ErrorAnalysisEnhanced } from '@/components/admin/error-analysis-enhance
 
 export const dynamic = 'force-dynamic'
 
-export default function MonitoringPage() {
+export default async function MonitoringPage() {
+  await requireAdminPageAction('view_analytics')
   return (
     <div className="space-y-6">
       <div>

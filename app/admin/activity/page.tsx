@@ -1,7 +1,6 @@
 import { Metadata } from 'next'
 import { createServerSupabaseClient } from '@/lib/supabase-auth'
-import { auth, currentUser } from '@clerk/nextjs/server'
-import { redirect } from 'next/navigation'
+import { requireAdminPageAction } from '@/lib/primitives/auth-guard'
 import { ActivityLogsView } from '@/components/admin/activity-logs-view'
 
 export const metadata: Metadata = {
@@ -141,8 +140,9 @@ async function getFilterOptions() {
     .order('user_id')
   
   const uniqueUsers = users?.reduce((acc, u) => {
-    if (u.profiles && !acc.find(user => user.id === u.profiles.id)) {
-      acc.push(u.profiles)
+    const profile = Array.isArray(u.profiles) ? u.profiles[0] : u.profiles
+    if (profile && !acc.find(user => user.id === profile.id)) {
+      acc.push(profile)
     }
     return acc
   }, [] as Array<{ id: string; first_name?: string; last_name?: string; email?: string }>) || []
@@ -159,26 +159,9 @@ export default async function ActivityLogsPage({
 }: {
   searchParams: Promise<SearchParams>
 }) {
+  const guard = await requireAdminPageAction('view_analytics')
   const params = await searchParams
-  const { userId } = await auth()
-  const user = await currentUser()
-  
-  if (!userId || !user) {
-    redirect('/sign-in')
-  }
-  
-  const supabase = await createServerSupabaseClient()
-  
-  // Check if user is admin
-  const { data: profile } = await supabase
-    .from('profiles')
-    .select('role')
-    .eq('clerk_id', userId)
-    .single()
-  
-  if (!profile || profile.role !== 'admin') {
-    redirect('/dashboard')
-  }
+  const userId = guard.clerkUserId
   
   const [{ logs, totalCount, totalPages }, filterOptions] = await Promise.all([
     getActivityLogs(params, userId),

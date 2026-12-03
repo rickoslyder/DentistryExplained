@@ -4,6 +4,8 @@ import { supabaseAdmin } from '@/lib/supabase'
 import { z } from 'zod'
 import { withRateLimit, compose } from '@/lib/api-middleware'
 import { liteLLMConfig } from '@/lib/config/litellm'
+import { handleBoundaryError, readBoundedJson } from '@/lib/primitives/api-boundary'
+import { buildConfiguredProxyFetchOptions, safeFetch } from '@/lib/primitives/http-safe'
 
 // Schema for request validation
 const generateTitleSchema = z.object({
@@ -24,8 +26,8 @@ const generateTitleHandler = compose(
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    // Parse request body
-    const body = await request.json()
+    // Parse bounded request body
+    const body = await readBoundedJson(request)
     const { sessionId, messages } = generateTitleSchema.parse(body)
 
     // Get user profile
@@ -66,25 +68,30 @@ Assistant: ${messages[1].content.substring(0, 200)}...
 Title:`
 
     try {
-      // Call LiteLLM API directly
-      const response = await fetch(liteLLMConfig.apiUrl, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${liteLLMConfig.apiKey}`,
-        },
-        body: JSON.stringify({
-          model: liteLLMConfig.model,
-          messages: [
-            {
-              role: 'user',
-              content: prompt,
-            },
-          ],
-          max_tokens: 20,
-          temperature: 0.3,
-        }),
-      })
+      // Call LiteLLM API via SSRF-hardened safeFetch
+      const response = await safeFetch(
+        `${liteLLMConfig.proxyUrl}/chat/completions`,
+        buildConfiguredProxyFetchOptions(liteLLMConfig.proxyUrl, {
+          method: 'POST',
+          timeoutMs: 15_000,
+          signal: request.signal,
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${liteLLMConfig.apiKey}`,
+          },
+          body: JSON.stringify({
+            model: liteLLMConfig.defaultModel,
+            messages: [
+              {
+                role: 'user',
+                content: prompt,
+              },
+            ],
+            max_tokens: 20,
+            temperature: 0.3,
+          }),
+        })
+      )
 
       if (!response.ok) {
         throw new Error(`LiteLLM API error: ${response.status}`)
@@ -135,12 +142,7 @@ Title:`
       return NextResponse.json({ title: fallbackTitle })
     }
   } catch (error) {
-    if (error instanceof z.ZodError) {
-      return NextResponse.json({ error: 'Invalid request data' }, { status: 400 })
-    }
-    
-    console.error('Generate title error:', error)
-    return NextResponse.json({ error: 'Failed to generate title' }, { status: 500 })
+    return handleBoundaryError(error, 'chat-generate-title')
   }
 })
 

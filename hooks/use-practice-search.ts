@@ -54,6 +54,9 @@ export function usePracticeSearch(params: PracticeSearchParams) {
   const [debouncedQuery] = useDebounce(params.query, 500)
   
   useEffect(() => {
+    const controller = new AbortController()
+    let active = true
+
     const fetchPractices = async () => {
       setLoading(true)
       setError(null)
@@ -73,23 +76,36 @@ export function usePracticeSearch(params: PracticeSearchParams) {
         if (params.limit) searchParams.set('limit', params.limit.toString())
         if (params.offset) searchParams.set('offset', params.offset.toString())
         
-        const response = await fetch(`/api/practices/search?${searchParams}`)
+        const response = await fetch(`/api/practices/search?${searchParams}`, {
+          signal: controller.signal,
+        })
         
         if (!response.ok) {
           throw new Error('Failed to fetch practices')
         }
         
         const result = await response.json()
-        setData(result)
+        if (active && !controller.signal.aborted) {
+          setData(result)
+        }
       } catch (err) {
-        setError(err as Error)
+        if (err instanceof Error && err.name === 'AbortError') return
+        if (active) {
+          setError(err instanceof Error ? err : new Error('Failed to fetch practices'))
+        }
         console.error('Error fetching practices:', err)
       } finally {
-        setLoading(false)
+        if (active) {
+          setLoading(false)
+        }
       }
     }
     
-    fetchPractices()
+    void fetchPractices()
+    return () => {
+      active = false
+      controller.abort()
+    }
   }, [
     debouncedQuery,
     params.latitude,

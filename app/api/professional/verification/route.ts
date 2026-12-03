@@ -5,6 +5,7 @@ import { validateGDCNumber } from '@/types/professional'
 import { ApiErrors, validateRequestBody, mapDatabaseError } from '@/lib/api-errors'
 import { withAuth, withRateLimit, compose } from '@/lib/api-middleware'
 import { serverAnalytics } from '@/lib/analytics-server'
+import { readBoundedJson, handleBoundaryError } from '@/lib/primitives/api-boundary'
 
 const verificationSchema = z.object({
   gdc_number: z.string().min(6).max(7),
@@ -61,7 +62,12 @@ const createVerificationHandler = compose(
   withRateLimit(60000, 5), // 5 verifications per minute
   withAuth
 )(async (request: NextRequest, context) => {
-  const body = await request.json()
+  let body: unknown
+  try {
+    body = await readBoundedJson(request)
+  } catch (error) {
+    return handleBoundaryError(error, 'create-verification', context.requestId)
+  }
   
   // Validate request body
   const { data: validatedData, error: validationError } = validateRequestBody(
@@ -160,7 +166,12 @@ const updateVerificationHandler = compose(
   withRateLimit(60000, 10), // 10 updates per minute
   withAuth
 )(async (request: NextRequest, context) => {
-  const body = await request.json()
+  let body: unknown
+  try {
+    body = await readBoundedJson(request)
+  } catch (error) {
+    return handleBoundaryError(error, 'update-verification', context.requestId)
+  }
   
   // Validate request body
   const { data: validatedData, error: validationError } = validateRequestBody(

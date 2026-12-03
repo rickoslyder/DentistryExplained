@@ -1,3 +1,5 @@
+import { requireAdminAction } from '@/lib/primitives/auth-guard'
+import { handleCorsPreflight, readBoundedJson, handleBoundaryError } from '@/lib/primitives/api-boundary'
 import { NextRequest, NextResponse } from 'next/server'
 import { createServerSupabaseClient } from '@/lib/supabase-auth'
 import { ApiErrors, getRequestId } from '@/lib/api-errors'
@@ -34,6 +36,9 @@ const layoutUpdateSchema = z.object({
 
 // GET handler to fetch user's dashboard layout
 const getHandler = withAuth(async (request: NextRequest, context) => {
+  const _adminGuard = await requireAdminAction('read_dashboard')
+  if (!_adminGuard.ok) return _adminGuard.response
+
   const requestId = getRequestId(request)
   
   try {
@@ -61,10 +66,13 @@ const getHandler = withAuth(async (request: NextRequest, context) => {
 
 // PUT handler to update dashboard layout
 const putHandler = withAuth(async (request: NextRequest, context) => {
+  const _adminGuard = await requireAdminAction('read_dashboard')
+  if (!_adminGuard.ok) return _adminGuard.response
+
   const requestId = getRequestId(request)
   
   try {
-    const body = await request.json()
+    const body = await readBoundedJson(request)
     const validatedData = layoutUpdateSchema.parse(body)
     
     const supabase = context.supabase!
@@ -141,19 +149,19 @@ const putHandler = withAuth(async (request: NextRequest, context) => {
       message: 'Dashboard layout updated successfully' 
     })
   } catch (error) {
-    if (error instanceof z.ZodError) {
-      return ApiErrors.fromValidationError(error, requestId)
-    }
-    return ApiErrors.internal(error, 'update_dashboard_layout', requestId)
+    return handleBoundaryError(error, 'update_dashboard_layout', requestId)
   }
 }, { requireRole: 'admin' })
 
 // POST handler to create new layout
 const postHandler = withAuth(async (request: NextRequest, context) => {
+  const _adminGuard = await requireAdminAction('read_dashboard')
+  if (!_adminGuard.ok) return _adminGuard.response
+
   const requestId = getRequestId(request)
   
   try {
-    const body = await request.json()
+    const body = await readBoundedJson(request)
     const validatedData = layoutUpdateSchema.parse(body)
     
     const supabase = context.supabase!
@@ -195,10 +203,7 @@ const postHandler = withAuth(async (request: NextRequest, context) => {
       message: 'Dashboard layout created successfully' 
     })
   } catch (error) {
-    if (error instanceof z.ZodError) {
-      return ApiErrors.fromValidationError(error, requestId)
-    }
-    return ApiErrors.internal(error, 'create_dashboard_layout', requestId)
+    return handleBoundaryError(error, 'create_dashboard_layout', requestId)
   }
 }, { requireRole: 'admin' })
 
@@ -208,14 +213,5 @@ export const POST = postHandler
 
 // Handle OPTIONS requests for CORS
 export async function OPTIONS(request: NextRequest) {
-  return new NextResponse(null, {
-    status: 200,
-    headers: {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, PUT, POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-CSRF-Token, X-Requested-With, Clerk-Backend-API-URL, Clerk-Frontend-API-URL',
-      'Access-Control-Allow-Credentials': 'true',
-      'Access-Control-Max-Age': '86400',
-    }
-  })
+  return handleCorsPreflight(request, ["GET","PUT","POST","OPTIONS"])
 }

@@ -1,3 +1,5 @@
+import { requireAdminAction } from '@/lib/primitives/auth-guard'
+import { handleCorsPreflight } from '@/lib/primitives/api-boundary'
 import { NextRequest, NextResponse } from 'next/server'
 import { withAuth, withCSRF, compose } from '@/lib/api-middleware'
 import { getRateLimitStats, clearAllRateLimits } from '@/lib/rate-limiter'
@@ -7,6 +9,9 @@ import { ApiErrors, getRequestId } from '@/lib/api-errors'
 const getRateLimitStatsHandler = compose(
   withAuth
 )(async (request: NextRequest, context) => {
+  const _adminGuard = await requireAdminAction('manage_settings')
+  if (!_adminGuard.ok) return _adminGuard.response
+
   const requestId = getRequestId(request)
   
   try {
@@ -37,6 +42,9 @@ const clearRateLimitsHandler = compose(
   withCSRF,
   withAuth
 )(async (request: NextRequest, context) => {
+  const _adminGuard = await requireAdminAction('manage_settings')
+  if (!_adminGuard.ok) return _adminGuard.response
+
   const requestId = getRequestId(request)
   
   try {
@@ -82,14 +90,5 @@ export const DELETE = clearRateLimitsHandler
 
 // Handle OPTIONS requests for CORS
 export async function OPTIONS(request: NextRequest) {
-  return new NextResponse(null, {
-    status: 200,
-    headers: {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, DELETE, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-CSRF-Token, X-Requested-With, Clerk-Backend-API-URL, Clerk-Frontend-API-URL',
-      'Access-Control-Allow-Credentials': 'true',
-      'Access-Control-Max-Age': '86400',
-    }
-  })
+  return handleCorsPreflight(request, ["GET","DELETE","OPTIONS"])
 }

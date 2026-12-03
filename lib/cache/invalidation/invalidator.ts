@@ -83,7 +83,7 @@ export class CacheInvalidator {
         duration: Date.now() - startTime
       }
     } catch (error) {
-      errors.push({ key: '*', error: error.message })
+      errors.push({ key: '*', error: error instanceof Error ? error.message : String(error) })
       return {
         keysInvalidated: 0,
         errors,
@@ -134,7 +134,7 @@ export class CacheInvalidator {
         } catch (error) {
           errors.push({ 
             key: `${providerName}:${pattern}`, 
-            error: error.message 
+            error: error instanceof Error ? error.message : String(error) 
           })
         }
       }
@@ -145,7 +145,7 @@ export class CacheInvalidator {
         duration: Date.now() - startTime
       }
     } catch (error) {
-      errors.push({ key: pattern, error: error.message })
+      errors.push({ key: pattern, error: error instanceof Error ? error.message : String(error) })
       return {
         keysInvalidated,
         errors,
@@ -174,7 +174,7 @@ export class CacheInvalidator {
               keysInvalidated++
             }
           } catch (error) {
-            errors.push({ key, error: error.message })
+            errors.push({ key, error: error instanceof Error ? error.message : String(error) })
           }
         }
       })
@@ -193,7 +193,7 @@ export class CacheInvalidator {
           keysInvalidated++
         }
       } catch (error) {
-        errors.push({ key, error: error.message })
+        errors.push({ key, error: error instanceof Error ? error.message : String(error) })
       }
     }
     
@@ -243,7 +243,7 @@ export class CacheInvalidator {
         } catch (error) {
           result.errors.push({ 
             key: 'callback', 
-            error: error.message 
+            error: error instanceof Error ? error.message : String(error) 
           })
         }
       }
@@ -272,7 +272,7 @@ export class CacheInvalidator {
         duration: Date.now() - startTime
       }
     } catch (error) {
-      errors.push({ key: '*', error: error.message })
+      errors.push({ key: '*', error: error instanceof Error ? error.message : String(error) })
       return {
         keysInvalidated: 0,
         errors,

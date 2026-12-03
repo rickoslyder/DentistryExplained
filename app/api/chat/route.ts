@@ -9,6 +9,8 @@ import { z } from 'zod'
 import { currentUser } from '@clerk/nextjs/server'
 import { serverAnalytics } from '@/lib/analytics-server'
 import { getSettings } from '@/lib/settings'
+import { handleBoundaryError, readBoundedJson } from '@/lib/primitives/api-boundary'
+import { SECURITY_LIMITS } from '@/lib/state/security-policy'
 
 // Schema for chat message
 const chatMessageSchema = z.object({
@@ -64,7 +66,7 @@ const chatHandler = compose(
       )
     }
     
-    const body = await request.json()
+    const body = await readBoundedJson(request, SECURITY_LIMITS.chatMessageBytes)
     
     // Validate request body
     const params = chatMessageSchema.parse(body)
@@ -140,7 +142,7 @@ const chatHandler = compose(
     // Build conversation history (without current message)
     const conversationHistory = recentMessages
       ?.reverse()
-      .map(msg => ({
+      .map((msg: any) => ({
         role: msg.role as 'user' | 'assistant',
         content: msg.content
       })) || []
@@ -157,7 +159,7 @@ const chatHandler = compose(
       console.log(`[Chat ${requestId}] Message flow:`, {
         recentMessagesCount: recentMessages?.length || 0,
         historyLength: conversationHistory.length,
-        messages: conversationHistory.map(msg => ({
+        messages: conversationHistory.map((msg: any) => ({
           role: msg.role,
           preview: msg.content.substring(0, 50) + '...'
         })),
@@ -182,7 +184,7 @@ const chatHandler = compose(
 
     // Get user preferences from Clerk
     const clerkUser = await currentUser()
-    const userPreferences = clerkUser?.unsafeMetadata?.settings?.aiAssistant
+    const userPreferences = (clerkUser?.unsafeMetadata as any)?.settings?.aiAssistant
     
     // Build user context for AI
     const userContext: UserContext = {
@@ -234,7 +236,7 @@ const chatHandler = compose(
             role: 'assistant',
             content: responseContent
           })
-          .then(({ error }) => {
+          .then(({ error }: { error: any }) => {
             if (error) {
               console.error(`[Chat ${requestId}] Failed to store assistant message:`, error)
             }
@@ -261,7 +263,7 @@ const chatHandler = compose(
             content,
             metadata: { searchResults, citations }
           })
-          .then(({ error }) => {
+          .then(({ error }: { error: any }) => {
             if (error) {
               console.error(`[Chat ${requestId}] Failed to store assistant message:`, error)
             }
@@ -287,10 +289,7 @@ const chatHandler = compose(
       return ApiErrors.fromExternalError('LiteLLM', error, requestId)
     }
   } catch (error) {
-    if (error instanceof z.ZodError) {
-      return ApiErrors.fromValidationError(error, requestId)
-    }
-    return ApiErrors.internal(error, 'chat', requestId)
+    return handleBoundaryError(error, 'chat', requestId)
   }
   })
 })

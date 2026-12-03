@@ -1,59 +1,40 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { currentUser } from '@clerk/nextjs/server'
-import { createServerSupabaseClient } from '@/lib/supabase-auth'
+import { requireAdminAction } from '@/lib/primitives/auth-guard'
+import { handleBoundaryError, handleCorsPreflight } from '@/lib/primitives/api-boundary'
 
 export async function GET(
-  req: NextRequest,
-  { params }: { params: { verificationId: string } }
+  _req: NextRequest,
+  { params }: { params: Promise<{ verificationId: string }> }
 ) {
   try {
-    const user = await currentUser()
-    if (!user) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
+    const guard = await requireAdminAction('review_verifications')
+    if (!guard.ok) return guard.response
 
-    const supabase = await createServerSupabaseClient()
-    
-    // Check if user is admin
-    const { data: profile } = await supabase
-      .from('user_profiles')
-      .select('role')
-      .eq('id', user.id)
-      .single()
+    const { verificationId } = await Promise.resolve(params)
 
-    if (!profile || profile.role !== 'admin') {
-      return NextResponse.json({ error: 'Access denied' }, { status: 403 })
-    }
-
-    // Get documents
-    const { data: documents, error } = await supabase
+    const { data: documents, error } = await guard.supabase
       .from('verification_documents')
       .select('*')
-      .eq('verification_id', params.verificationId)
+      .eq('verification_id', verificationId)
       .order('uploaded_at', { ascending: false })
 
     if (error) {
-      console.error('Error fetching documents:', error)
+      console.error('Error fetching documents:', error.message)
       return NextResponse.json({ error: 'Failed to fetch documents' }, { status: 500 })
     }
 
-    return NextResponse.json({ documents: documents || [] })
+    // Never expose raw public storage URLs; return authenticated download endpoints
+    const sanitizedDocs = (documents || []).map((doc) => ({
+      ...doc,
+      file_url: `/api/professional/verification/document/${doc.id}`,
+    }))
+
+    return NextResponse.json({ documents: sanitizedDocs })
   } catch (error) {
-    console.error('Admin documents error:', error)
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+    return handleBoundaryError(error, 'admin-verification-documents')
   }
 }
 
-// Handle OPTIONS requests for CORS
 export async function OPTIONS(request: NextRequest) {
-  return new NextResponse(null, {
-    status: 200,
-    headers: {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-CSRF-Token, X-Requested-With, Clerk-Backend-API-URL, Clerk-Frontend-API-URL',
-      'Access-Control-Allow-Credentials': 'true',
-      'Access-Control-Max-Age': '86400',
-    }
-  })
+  return handleCorsPreflight(request, ['GET', 'OPTIONS'])
 }

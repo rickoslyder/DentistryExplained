@@ -7,6 +7,7 @@ export interface Database {
           clerk_id: string
           email: string
           user_type: 'patient' | 'professional'
+          role?: string | null
           first_name: string | null
           last_name: string | null
           avatar_url: string | null
@@ -18,6 +19,7 @@ export interface Database {
           clerk_id: string
           email: string
           user_type: 'patient' | 'professional'
+          role?: string | null
           first_name?: string | null
           last_name?: string | null
           avatar_url?: string | null
@@ -29,6 +31,7 @@ export interface Database {
           clerk_id?: string
           email?: string
           user_type?: 'patient' | 'professional'
+          role?: string | null
           first_name?: string | null
           last_name?: string | null
           avatar_url?: string | null
@@ -41,11 +44,15 @@ export interface Database {
           id: string
           user_id: string
           gdc_number: string | null
-          verification_status: 'pending' | 'approved' | 'rejected'
+          verification_status: 'pending' | 'approved' | 'rejected' | 'not_started'
           verification_documents: Json | null
           verified_at: string | null
           verified_by: string | null
           rejection_reason: string | null
+          practice_name?: string | null
+          practice_phone?: string | null
+          practice_website?: string | null
+          practice_email?: string | null
           created_at: string
           updated_at: string
         }

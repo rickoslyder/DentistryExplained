@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { withAuth, withRateLimit, compose } from '@/lib/api-middleware'
 import { ApiErrors, getRequestId } from '@/lib/api-errors'
+import { handleBoundaryError, readBoundedJson } from '@/lib/primitives/api-boundary'
 import { generateAIResponse } from '@/lib/litellm'
 import { currentUser } from '@clerk/nextjs/server'
 
@@ -21,14 +22,14 @@ const suggestionsHandler = compose(
   const requestId = getRequestId(request)
   
   try {
-    const body = await request.json()
+    const body = await readBoundedJson(request)
     const params = suggestionsSchema.parse(body)
     const { query, context: pageContext } = params
     const { userProfile } = context
 
     // Get user preferences
     const clerkUser = await currentUser()
-    const userPreferences = clerkUser?.unsafeMetadata?.settings?.aiAssistant
+    const userPreferences = (clerkUser?.unsafeMetadata as any)?.settings?.aiAssistant
 
     // Build user context for AI
     const userContext = {
@@ -120,10 +121,7 @@ Example format: ["Question 1?", "Question 2?", "Question 3?"]`
       })
     }
   } catch (error) {
-    if (error instanceof z.ZodError) {
-      return ApiErrors.fromValidationError(error, requestId)
-    }
-    return ApiErrors.internal(error, 'suggestions', requestId)
+    return handleBoundaryError(error, 'chat-suggestions', requestId)
   }
 })
 

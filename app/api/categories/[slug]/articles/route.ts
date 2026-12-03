@@ -4,8 +4,9 @@ import { ApiErrors, getRequestId } from '@/lib/api-errors'
 
 export async function GET(
   request: NextRequest,
-  { params }: { params: { slug: string } }
+  _routeContext: { params: Promise<{ slug: string }> }
 ) {
+  const params = await _routeContext.params
   const requestId = getRequestId(request)
   
   try {

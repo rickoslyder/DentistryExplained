@@ -61,14 +61,14 @@ export function CommentsStats() {
       if (comments) {
         const stats = {
           totalComments: comments.length,
-          pendingComments: comments.filter(c => c.status === 'pending').length,
-          approvedComments: comments.filter(c => c.status === 'approved').length,
-          flaggedComments: comments.filter(c => c.status === 'flagged').length,
-          totalUsers: new Set(comments.map(c => c.user_id)).size,
+          pendingComments: comments.filter((c: any) => c.status === 'pending').length,
+          approvedComments: comments.filter((c: any) => c.status === 'approved').length,
+          flaggedComments: comments.filter((c: any) => c.status === 'flagged').length,
+          totalUsers: new Set(comments.map((c: any) => c.user_id)).size,
           totalReports: reports?.length || 0,
-          pendingReports: reports?.filter(r => r.status === 'pending').length || 0,
+          pendingReports: reports?.filter((r: any) => r.status === 'pending').length || 0,
           averageVotes: comments.length > 0 
-            ? comments.reduce((sum, c) => sum + c.upvotes - c.downvotes, 0) / comments.length
+            ? comments.reduce((sum: number, c: any) => sum + c.upvotes - c.downvotes, 0) / comments.length
             : 0
         }
         

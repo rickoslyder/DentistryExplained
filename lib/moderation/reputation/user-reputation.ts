@@ -154,7 +154,7 @@ export class UserReputation {
       })
 
     // Invalidate cache
-    await cacheManager.invalidateTag(`user:${userId}`)
+    await cacheManager.invalidateByTags([`user:${userId}`])
 
     // Trigger achievements if level changed
     if (levelChanged) {

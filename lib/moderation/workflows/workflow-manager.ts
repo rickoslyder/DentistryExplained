@@ -158,7 +158,7 @@ export class WorkflowManager {
       'shadowban': 'shadowban_user'
     }
 
-    return actionMap[result.suggestedAction] || 'queue_review'
+    return (result.suggestedAction ? actionMap[result.suggestedAction] : undefined) || 'queue_review'
   }
 
   /**
@@ -437,13 +437,15 @@ export class WorkflowManager {
    * Get content table name
    */
   private static getContentTable(type: ContentItem['type']): string | null {
-    const tables: Record<ContentItem['type'], string> = {
+    const tables: Partial<Record<ContentItem['type'], string>> = {
       'comment': 'comments',
       'article': 'articles',
       'chat_message': 'chat_messages',
       'review': 'reviews',
       'question': 'questions',
-      'answer': 'answers'
+      'answer': 'answers',
+      'profile': 'profiles',
+      'practice_listing': 'practices'
     }
     return tables[type] || null
   }
@@ -493,7 +495,7 @@ export class WorkflowManager {
         },
         actions: {
           primary: 'reject',
-          secondary: 'warn_user'
+          secondary: ['warn_user']
         },
         priority: 10,
         enabled: true

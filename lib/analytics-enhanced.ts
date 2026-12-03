@@ -1,14 +1,14 @@
 // Enhanced Analytics utility with server-side tracking support
 // Handles both client-side and server-side events with Stape enrichment
 
-interface WindowWithDataLayer extends Window {
+type WindowWithDataLayer = Window & {
   dataLayer: any[];
   fbq?: (track: string, event: string, parameters?: any) => void;
   gtag?: (...args: any[]) => void;
   consentManager?: {
     hasConsent: (type: string) => boolean;
   };
-}
+};
 
 declare const window: WindowWithDataLayer;
 
@@ -84,7 +84,7 @@ export enum CustomEvent {
 class EnhancedAnalytics {
   private static instance: EnhancedAnalytics;
   private user: AnalyticsUser = { type: 'guest' };
-  private sessionId: string;
+  private sessionId: string = '';
   private serverEndpoint = 'https://server-side-tagging-zlmkxmxrqq-uc.a.run.app';
 
   private constructor() {
@@ -599,4 +599,4 @@ class EnhancedAnalytics {
 export const analytics = EnhancedAnalytics.getInstance();
 
 // Export types for use in components
-export type { EnhancedAnalytics, EnhancedEventData };
+export type { EnhancedAnalytics };

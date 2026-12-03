@@ -1,93 +1,26 @@
 import { NextResponse } from 'next/server'
-import { auth, currentUser } from '@clerk/nextjs/server'
-import { createServerSupabaseClient } from '@/lib/supabase-auth'
+import { requireAdmin } from '@/lib/primitives/auth-guard'
+import { isAdminPortalRole } from '@/lib/state/rbac'
 
+/**
+ * Auth diagnostic endpoint.
+ * Fail-closed: disabled in production (404) and strictly admin-only in non-production.
+ * Never exposes raw JWTs, secrets, or stack traces.
+ */
 export async function GET() {
-  try {
-    // Get Clerk auth data
-    const { userId, sessionClaims } = await auth()
-    const user = await currentUser()
-    
-    // Get Supabase profile
-    let supabaseProfile = null
-    let supabaseError = null
-    
-    if (userId) {
-      const supabase = await createServerSupabaseClient()
-      const { data, error } = await supabase
-        .from('profiles')
-        .select('*')
-        .eq('clerk_id', userId)
-        .single()
-      
-      supabaseProfile = data
-      supabaseError = error
-    }
-    
-    // Get JWT token structure
-    let jwtToken = null
-    let jwtError = null
-    
-    if (userId) {
-      try {
-        const { getToken } = await auth()
-        jwtToken = await getToken({ template: 'supabase' })
-        
-        // Decode the JWT to see its structure (base64 decode the payload)
-        if (jwtToken) {
-          const parts = jwtToken.split('.')
-          if (parts.length === 3) {
-            const payload = JSON.parse(Buffer.from(parts[1], 'base64').toString())
-            jwtToken = { raw: jwtToken.substring(0, 20) + '...', decoded: payload }
-          }
-        }
-      } catch (err: any) {
-        jwtError = err.message
-      }
-    }
-    
-    const debugData = {
-      clerk: {
-        userId,
-        sessionClaims,
-        publicMetadata: user?.publicMetadata,
-        unsafeMetadata: user?.unsafeMetadata,
-      },
-      supabase: {
-        profile: supabaseProfile,
-        error: supabaseError,
-      },
-      jwt: {
-        token: jwtToken,
-        error: jwtError,
-      },
-      checks: {
-        hasUserId: !!userId,
-        hasSessionClaims: !!sessionClaims,
-        hasMetadata: !!sessionClaims?.metadata,
-        userTypeFromClaims: sessionClaims?.metadata?.userType,
-        roleFromClaims: sessionClaims?.metadata?.role,
-        userTypeFromPublicMetadata: user?.publicMetadata?.userType,
-        roleFromPublicMetadata: user?.publicMetadata?.role,
-        supabaseUserType: supabaseProfile?.user_type,
-        supabaseRole: supabaseProfile?.role,
-        middlewareNowOnlyChecksAuth: 'Middleware only checks if logged in (simplified)',
-        layoutWouldAllow: supabaseProfile?.user_type === 'professional' && 
-          ['admin', 'editor'].includes(supabaseProfile?.role || ''),
-      }
-    }
-    
-    return NextResponse.json(debugData, { 
-      status: 200,
-      headers: {
-        'Content-Type': 'application/json',
-      }
-    })
-  } catch (error: any) {
-    return NextResponse.json({ 
-      error: 'Failed to get debug data', 
-      message: error.message,
-      stack: error.stack,
-    }, { status: 500 })
+  if (process.env.NODE_ENV === 'production') {
+    return NextResponse.json({ error: 'Not found' }, { status: 404 })
   }
+
+  const guard = await requireAdmin()
+  if (!guard.ok) {
+    return guard.response
+  }
+
+  return NextResponse.json({
+    authenticated: true,
+    role: guard.role,
+    userType: guard.profile.user_type,
+    adminPortalAllowed: isAdminPortalRole(guard.role),
+  })
 }

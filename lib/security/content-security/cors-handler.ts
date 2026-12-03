@@ -21,7 +21,10 @@ export class CORSHandler {
 
     try {
       const settings = await getSettings()
-      this.config = settings.security?.contentSecurity?.cors || this.getDefaultConfig()
+      const defaults = this.getDefaultConfig()
+      this.config = settings.security?.contentSecurity?.cors
+        ? { ...defaults, ...settings.security.contentSecurity.cors }
+        : defaults
       this.initialized = true
     } catch (error) {
       console.error('Failed to initialize CORS:', error)
@@ -105,16 +108,13 @@ export class CORSHandler {
       return response
     }
 
-    // Set allowed origin
-    if (origin && this.isOriginAllowed(origin)) {
+    // Only echo an explicitly allowlisted origin; never emit wildcard '*' with credentials
+    const originAllowed = Boolean(origin && this.isOriginAllowed(origin))
+    if (originAllowed && origin) {
       response.headers.set('Access-Control-Allow-Origin', origin)
-    } else if (this.config.origins.includes('*')) {
-      response.headers.set('Access-Control-Allow-Origin', '*')
-    }
-
-    // Set other CORS headers
-    if (this.config.credentials) {
-      response.headers.set('Access-Control-Allow-Credentials', 'true')
+      if (this.config.credentials) {
+        response.headers.set('Access-Control-Allow-Credentials', 'true')
+      }
     }
 
     response.headers.set(
@@ -178,26 +178,21 @@ export class CORSHandler {
    * Check if origin is allowed
    */
   private static isOriginAllowed(origin: string): boolean {
-    if (!this.config) return false
+    if (!this.config || !origin) return false
 
-    // Check exact match
-    if (this.config.origins.includes(origin)) {
-      return true
+    let parsedOrigin: URL
+    try {
+      parsedOrigin = new URL(origin)
+    } catch {
+      return false
     }
+    const normalized = parsedOrigin.origin
 
-    // Check wildcard
-    if (this.config.origins.includes('*')) {
-      return true
-    }
-
-    // Check pattern matching
+    // Exact origin match only (fail-closed: never allow wildcard '*' reflection)
     for (const allowed of this.config.origins) {
-      if (allowed.includes('*')) {
-        const pattern = allowed.replace(/\*/g, '.*')
-        const regex = new RegExp(`^${pattern}$`)
-        if (regex.test(origin)) {
-          return true
-        }
+      if (!allowed || allowed === '*') continue
+      if (allowed === normalized) {
+        return true
       }
     }
 

@@ -1,9 +1,13 @@
+import { requireAdminAction } from '@/lib/primitives/auth-guard'
 import { NextRequest, NextResponse } from 'next/server'
 import { auth } from '@clerk/nextjs/server'
 import { createServerSupabaseClient } from '@/lib/supabase-auth'
 import { subDays, startOfDay, endOfDay } from 'date-fns'
 
 export async function GET(request: NextRequest) {
+  const _adminGuard = await requireAdminAction('view_analytics')
+  if (!_adminGuard.ok) return _adminGuard.response
+
   try {
     // Check authentication
     const { userId } = await auth()

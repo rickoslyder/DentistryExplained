@@ -10,11 +10,12 @@ import {
   RequestPattern, 
   SecurityEvent,
   SecurityEventType,
-  SecurityError 
+  SecurityError,
+  ChallengeType
 } from '../types'
 import { SecurityContextManager, getSecurityContext } from '../context'
 import { PatternAnalyzer } from './pattern-analyzer'
-import { ChallengeSystem } from './challenge-system'
+import { ChallengeSystem, type Challenge } from './challenge-system'
 import { GeoBlockingService } from './geo-blocking'
 import { getSettings } from '@/lib/settings'
 import { cacheManager } from '@/lib/cache'
@@ -31,7 +32,7 @@ export class DDoSProtection {
 
     try {
       const settings = await getSettings()
-      this.config = settings.security?.ddosProtection || null
+      this.config = (settings.security?.ddosProtection as unknown as DDoSProtectionConfig) || null
       this.initialized = true
     } catch (error) {
       console.error('Failed to initialize DDoS protection:', error)
@@ -251,17 +252,17 @@ export class DDoSProtection {
     challengeId?: string
   ): Promise<NextResponse> {
     // Get active challenge for IP
-    let challenge
+    let challenge: Challenge | null = null
     if (challengeId) {
       const key = `challenge:${ip}:${challengeId}`
-      challenge = await cacheManager.get(key)
+      challenge = await cacheManager.get<Challenge>(key)
     } else {
       // Get first active challenge
       const activeKey = `challenge:active:${ip}`
       const activeChallenges = await cacheManager.get<string[]>(activeKey) || []
       if (activeChallenges.length > 0) {
         const key = `challenge:${ip}:${activeChallenges[0]}`
-        challenge = await cacheManager.get(key)
+        challenge = await cacheManager.get<Challenge>(key)
       }
     }
 

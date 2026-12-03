@@ -1,23 +1,25 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createServerSupabaseClient } from '@/lib/supabase-auth'
 import { ApiErrors, getRequestId } from '@/lib/api-errors'
-import { withAuth, withRateLimit, compose } from '@/lib/api-middleware'
+import { withRateLimit, compose } from '@/lib/api-middleware'
+import { requireAdminAction } from '@/lib/primitives/auth-guard'
+import { handleBoundaryError, handleCorsPreflight } from '@/lib/primitives/api-boundary'
 
 const getActivityHandler = compose(
-  withRateLimit(60000, 100),
-  withAuth
-)(async (request: NextRequest, context) => {
+  withRateLimit(60000, 100)
+)(async (request: NextRequest) => {
   const requestId = getRequestId(request)
-  
+
   try {
-    const supabase = context.supabase!
+    const guard = await requireAdminAction('read_dashboard', requestId)
+    if (!guard.ok) return guard.response
+
     const { searchParams } = new URL(request.url)
-    const limit = parseInt(searchParams.get('limit') || '10')
-    
-    // Get recent activity logs with user profiles
-    const { data: logs, error, count } = await supabase
+    const limit = Math.min(100, Math.max(1, parseInt(searchParams.get('limit') || '10', 10) || 10))
+
+    const { data: logs, error, count } = await guard.supabase
       .from('activity_logs')
-      .select(`
+      .select(
+        `
         *,
         profiles!activity_logs_user_id_fkey (
           first_name,
@@ -25,35 +27,27 @@ const getActivityHandler = compose(
           email,
           avatar_url
         )
-      `, { count: 'exact' })
+      `,
+        { count: 'exact' }
+      )
       .order('created_at', { ascending: false })
       .limit(limit)
-    
+
     if (error) {
       return ApiErrors.fromDatabaseError(error, 'get_recent_activity', requestId)
     }
-    
+
     return NextResponse.json({
       logs: logs || [],
       totalCount: count || 0,
     })
   } catch (error) {
-    return ApiErrors.internal(error, 'get_recent_activity', requestId)
+    return handleBoundaryError(error, 'get_recent_activity', requestId)
   }
 })
 
 export const GET = getActivityHandler
 
-// Handle OPTIONS requests for CORS
 export async function OPTIONS(request: NextRequest) {
-  return new NextResponse(null, {
-    status: 200,
-    headers: {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-CSRF-Token, X-Requested-With, Clerk-Backend-API-URL, Clerk-Frontend-API-URL',
-      'Access-Control-Allow-Credentials': 'true',
-      'Access-Control-Max-Age': '86400',
-    }
-  })
+  return handleCorsPreflight(request, ['GET', 'OPTIONS'])
 }

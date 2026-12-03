@@ -1,3 +1,5 @@
+import { requireAdminAction } from '@/lib/primitives/auth-guard'
+import { handleCorsPreflight, readBoundedJson, handleBoundaryError } from '@/lib/primitives/api-boundary'
 import { NextRequest, NextResponse } from 'next/server'
 import { createServerSupabaseClient } from '@/lib/supabase-auth'
 import { ApiErrors, getRequestId } from '@/lib/api-errors'
@@ -36,6 +38,9 @@ const getTemplateHandler = compose(
   withRateLimit(60000, 100),
   withAuth
 )(async (request: NextRequest, context) => {
+  const _adminGuard = await requireAdminAction('manage_email_templates')
+  if (!_adminGuard.ok) return _adminGuard.response
+
   const requestId = getRequestId(request)
   const params = await context.params!
   const { id } = params
@@ -84,6 +89,9 @@ const updateTemplateHandler = compose(
   withRateLimit(60000, 20),
   withAuth
 )(async (request: NextRequest, context) => {
+  const _adminGuard = await requireAdminAction('manage_email_templates')
+  if (!_adminGuard.ok) return _adminGuard.response
+
   const requestId = getRequestId(request)
   const params = await context.params!
   const { id } = params
@@ -96,7 +104,7 @@ const updateTemplateHandler = compose(
       return ApiErrors.forbidden('Admin access required', requestId)
     }
     
-    const body = await request.json()
+    const body = await readBoundedJson(request)
     const validatedData = updateTemplateSchema.parse(body)
     
     // Remove change_notes from update data (used for version history)
@@ -132,10 +140,7 @@ const updateTemplateHandler = compose(
     
     return NextResponse.json({ template: data })
   } catch (error) {
-    if (error instanceof z.ZodError) {
-      return ApiErrors.validation(error, 'update_template', requestId)
-    }
-    return ApiErrors.internal(error, 'update_template', requestId)
+    return handleBoundaryError(error, 'update_template', requestId)
   }
 })
 
@@ -144,6 +149,9 @@ const deleteTemplateHandler = compose(
   withRateLimit(60000, 10),
   withAuth
 )(async (request: NextRequest, context) => {
+  const _adminGuard = await requireAdminAction('manage_email_templates')
+  if (!_adminGuard.ok) return _adminGuard.response
+
   const requestId = getRequestId(request)
   const params = await context.params!
   const { id } = params
@@ -177,14 +185,5 @@ export const DELETE = deleteTemplateHandler
 
 // Handle OPTIONS requests for CORS
 export async function OPTIONS(request: NextRequest) {
-  return new NextResponse(null, {
-    status: 200,
-    headers: {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, PUT, DELETE, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-CSRF-Token, X-Requested-With, Clerk-Backend-API-URL, Clerk-Frontend-API-URL',
-      'Access-Control-Allow-Credentials': 'true',
-      'Access-Control-Max-Age': '86400',
-    }
-  })
+  return handleCorsPreflight(request, ["GET","PUT","DELETE","OPTIONS"])
 }

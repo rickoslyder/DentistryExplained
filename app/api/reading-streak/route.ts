@@ -32,7 +32,7 @@ const getReadingStreakHandler = withAuth(async (request: NextRequest, context) =
     if (readingHistory && readingHistory.length > 0) {
       // Group by date
       const readingDates = new Set(
-        readingHistory.map(item => {
+        readingHistory.map((item: any) => {
           const date = new Date(item.last_read_at)
           date.setHours(0, 0, 0, 0)
           return date.getTime()
@@ -61,7 +61,7 @@ const getReadingStreakHandler = withAuth(async (request: NextRequest, context) =
       date.setDate(date.getDate() - i)
       date.setHours(0, 0, 0, 0)
       
-      const hasActivity = readingHistory?.some(item => {
+      const hasActivity = readingHistory?.some((item: any) => {
         const readDate = new Date(item.last_read_at)
         readDate.setHours(0, 0, 0, 0)
         return readDate.getTime() === date.getTime()
@@ -72,7 +72,7 @@ const getReadingStreakHandler = withAuth(async (request: NextRequest, context) =
 
     // Get total reading days
     const uniqueReadingDays = new Set(
-      readingHistory?.map(item => {
+      readingHistory?.map((item: any) => {
         const date = new Date(item.last_read_at)
         date.setHours(0, 0, 0, 0)
         return date.getTime()

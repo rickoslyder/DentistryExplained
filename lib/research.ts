@@ -1,7 +1,23 @@
 import { z } from 'zod'
+import { safeFetch } from '@/lib/primitives/http-safe'
 
 const RESEARCH_SERVICE_URL = process.env.RESEARCH_SERVICE_URL || 'http://localhost:8000'
-const RESEARCH_SERVICE_AUTH_TOKEN = process.env.RESEARCH_SERVICE_AUTH_TOKEN || 'development-token-change-in-production'
+
+function getResearchAuthToken(override?: string): string {
+  const token = override ?? process.env.RESEARCH_SERVICE_AUTH_TOKEN
+  if (!token) {
+    throw new Error('RESEARCH_SERVICE_AUTH_TOKEN is not configured')
+  }
+  return token
+}
+
+function getAllowedResearchHosts(baseUrl: string): string[] {
+  try {
+    return [new URL(baseUrl).hostname]
+  } catch {
+    return []
+  }
+}
 
 export const ResearchRequestSchema = z.object({
   topic: z.string().min(1).max(500),
@@ -16,11 +32,13 @@ export const ResearchRequestSchema = z.object({
 export const ResearchResponseSchema = z.object({
   topic: z.string(),
   report: z.string(),
-  sources: z.array(z.object({
-    title: z.string(),
-    url: z.string(),
-    snippet: z.string(),
-  })),
+  sources: z.array(
+    z.object({
+      title: z.string(),
+      url: z.string(),
+      snippet: z.string(),
+    })
+  ),
   metadata: z.object({
     report_type: z.string(),
     sources_count: z.number(),
@@ -37,19 +55,25 @@ export type ResearchResponse = z.infer<typeof ResearchResponseSchema>
 
 export class ResearchService {
   private baseUrl: string
-  private authToken: string
+  private authTokenOverride?: string
 
   constructor(baseUrl?: string, authToken?: string) {
-    this.baseUrl = baseUrl || RESEARCH_SERVICE_URL
-    this.authToken = authToken || RESEARCH_SERVICE_AUTH_TOKEN
+    this.baseUrl = (baseUrl || RESEARCH_SERVICE_URL).replace(/\/+$/, '')
+    this.authTokenOverride = authToken
   }
 
-  async conductResearch(request: ResearchRequest): Promise<ResearchResponse> {
-    const response = await fetch(`${this.baseUrl}/research`, {
+  async conductResearch(request: ResearchRequest, signal?: AbortSignal): Promise<ResearchResponse> {
+    const authToken = getResearchAuthToken(this.authTokenOverride)
+    const response = await safeFetch(`${this.baseUrl}/research`, {
       method: 'POST',
+      allowHttp: true,
+      allowConfiguredPrivateHost: true,
+      allowedHosts: getAllowedResearchHosts(this.baseUrl),
+      timeoutMs: 60_000,
+      signal,
       headers: {
         'Content-Type': 'application/json',
-        'Authorization': `Bearer ${this.authToken}`,
+        Authorization: `Bearer ${authToken}`,
       },
       body: JSON.stringify({
         topic: request.topic,
@@ -63,20 +87,25 @@ export class ResearchService {
     })
 
     if (!response.ok) {
-      const error = await response.text()
-      throw new Error(`Research service error: ${response.status} - ${error}`)
+      throw new Error(`Research service error: ${response.status}`)
     }
 
     const data = await response.json()
     return ResearchResponseSchema.parse(data)
   }
 
-  async professionalResearch(request: ResearchRequest): Promise<ResearchResponse> {
-    const response = await fetch(`${this.baseUrl}/research/professional`, {
+  async professionalResearch(request: ResearchRequest, signal?: AbortSignal): Promise<ResearchResponse> {
+    const authToken = getResearchAuthToken(this.authTokenOverride)
+    const response = await safeFetch(`${this.baseUrl}/research/professional`, {
       method: 'POST',
+      allowHttp: true,
+      allowConfiguredPrivateHost: true,
+      allowedHosts: getAllowedResearchHosts(this.baseUrl),
+      timeoutMs: 60_000,
+      signal,
       headers: {
         'Content-Type': 'application/json',
-        'Authorization': `Bearer ${this.authToken}`,
+        Authorization: `Bearer ${authToken}`,
       },
       body: JSON.stringify({
         topic: request.topic,
@@ -90,17 +119,22 @@ export class ResearchService {
     })
 
     if (!response.ok) {
-      const error = await response.text()
-      throw new Error(`Research service error: ${response.status} - ${error}`)
+      throw new Error(`Research service error: ${response.status}`)
     }
 
     const data = await response.json()
     return ResearchResponseSchema.parse(data)
   }
 
-  async checkHealth(): Promise<boolean> {
+  async checkHealth(signal?: AbortSignal): Promise<boolean> {
     try {
-      const response = await fetch(`${this.baseUrl}/health`)
+      const response = await safeFetch(`${this.baseUrl}/health`, {
+        allowHttp: true,
+        allowConfiguredPrivateHost: true,
+        allowedHosts: getAllowedResearchHosts(this.baseUrl),
+        timeoutMs: 5_000,
+        signal,
+      })
       return response.ok
     } catch {
       return false
@@ -111,12 +145,13 @@ export class ResearchService {
 export function formatResearchAsMarkdown(research: ResearchResponse): string {
   const audience = research.metadata.audience || 'general'
   const readingLevel = research.metadata.reading_level || 'intermediate'
-  
+  const safeTopic = research.topic.replace(/"/g, '\\"')
+
   const header = `---
-title: "Draft: ${research.topic}"
-excerpt: "An AI-generated research report on ${research.topic}."
+title: "Draft: ${safeTopic}"
+excerpt: "An AI-generated research report on ${safeTopic}."
 category: "dental-problems"
-tags: ["AI-generated", "draft", "research", audience, readingLevel]
+tags: ["AI-generated", "draft", "research", "${audience}", "${readingLevel}"]
 status: "draft"
 featured: false
 reviewed: false
@@ -133,9 +168,9 @@ generatedAt: "${research.generated_at}"
 
 ## Sources
 
-${research.sources.map((source, index) => 
-    `${index + 1}. [${source.title}](${source.url})\n   ${source.snippet}`
-  ).join('\n\n')}
+${research.sources
+  .map((source, index) => `${index + 1}. [${source.title}](${source.url})\n   ${source.snippet}`)
+  .join('\n\n')}
 
 ---
 

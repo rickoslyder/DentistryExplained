@@ -32,11 +32,14 @@ export class MemoryCacheProvider extends BaseCacheProvider {
     this.maxSize = config.maxSize * 1024 * 1024 // Convert MB to bytes
     this.evictionPolicy = config.evictionPolicy || 'lru'
 
-    // Start periodic cleanup
+    // Start periodic cleanup (unref so it does not prevent graceful process exit)
     const checkPeriod = (config.checkPeriod || 60) * 1000 // Convert to ms
     this.checkInterval = setInterval(() => {
       this.cleanup().catch(console.error)
     }, checkPeriod)
+    if (typeof this.checkInterval.unref === 'function') {
+      this.checkInterval.unref()
+    }
   }
 
   protected async _get<T>(key: string): Promise<T | null> {
@@ -85,6 +88,13 @@ export class MemoryCacheProvider extends BaseCacheProvider {
       throw new Error(`Value size (${size} bytes) exceeds cache limit (${this.maxSize} bytes)`)
     }
 
+    // Account for overwritten key size BEFORE evicting other entries
+    const existingItem = this.store.get(key)
+    if (existingItem) {
+      this.currentSize = Math.max(0, this.currentSize - existingItem.size)
+      this.store.delete(key)
+    }
+
     // Evict items if necessary
     while (this.currentSize + size > this.maxSize) {
       const evicted = await this.evictOne()
@@ -95,16 +105,10 @@ export class MemoryCacheProvider extends BaseCacheProvider {
     const item: MemoryStoreItem = {
       value: serialized,
       size,
-      tags: [],
+      tags: existingItem?.tags ?? [],
       lastAccessed: now,
       createdAt: now,
       expiresAt: ttl ? now + (ttl * 1000) : undefined
-    }
-
-    // Update size tracking
-    const existingItem = this.store.get(key)
-    if (existingItem) {
-      this.currentSize -= existingItem.size
     }
 
     this.store.set(key, item)

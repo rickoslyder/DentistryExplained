@@ -3,6 +3,7 @@ import { ApiErrors, validateRequestBody, validateQueryParams, paginationSchema, 
 import { withAuth, withRateLimit, compose } from '@/lib/api-middleware'
 import { z } from 'zod'
 import { supabaseAdmin } from '@/lib/supabase'
+import { handleBoundaryError, readBoundedJson } from '@/lib/primitives/api-boundary'
 
 // Schema for updating reading history
 const updateReadingHistorySchema = z.object({
@@ -18,7 +19,12 @@ const updateReadingHistoryHandler = compose(
   withRateLimit(60000, 120), // 120 updates per minute (for real-time tracking)
   withAuth
 )(async (request: NextRequest, context) => {
-  const body = await request.json()
+  let body: unknown
+  try {
+    body = await readBoundedJson(request)
+  } catch (err) {
+    return handleBoundaryError(err, 'reading-history-post', context.requestId)
+  }
   
   // Validate request body
   const { data: params, error: validationError } = validateRequestBody(
@@ -106,7 +112,7 @@ const getReadingHistoryHandler = withAuth(async (request: NextRequest, context) 
   }
 
   const { data: history, error, count } = await query
-    .range(offset, offset + limit - 1)
+    .range(offset ?? 0, (offset ?? 0) + (limit ?? 20) - 1)
 
   if (error) {
     return mapDatabaseError(error, 'fetch_reading_history', context.requestId)
@@ -132,7 +138,7 @@ const getReadingHistoryHandler = withAuth(async (request: NextRequest, context) 
     total: count || 0,
     limit,
     offset,
-    hasMore: (count || 0) > offset + limit
+    hasMore: (count || 0) > (offset ?? 0) + (limit ?? 20)
   })
 })
 

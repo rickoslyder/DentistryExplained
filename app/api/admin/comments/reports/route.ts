@@ -1,39 +1,42 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createServerSupabaseClient } from '@/lib/supabase-auth'
-import { ApiErrors, getRequestId } from '@/lib/api-errors'
-import { withAuth, withRateLimit, compose } from '@/lib/api-middleware'
 import { z } from 'zod'
+import { ApiErrors, getRequestId } from '@/lib/api-errors'
+import { withRateLimit, compose } from '@/lib/api-middleware'
+import { requireAdminAction } from '@/lib/primitives/auth-guard'
+import {
+  handleBoundaryError,
+  handleCorsPreflight,
+  readBoundedJson,
+} from '@/lib/primitives/api-boundary'
+import {
+  canRoleModerateComment,
+  normalizeModerationStatus,
+} from '@/lib/state/workflows'
 
-// Schema for updating report
 const updateReportSchema = z.object({
+  id: z.string().uuid().optional(),
   status: z.enum(['pending', 'reviewed', 'resolved', 'dismissed']),
-  commentAction: z.enum(['approved', 'rejected', 'flagged']).optional()
+  commentAction: z.enum(['approved', 'rejected', 'flagged']).optional(),
 })
 
-// GET /api/admin/comments/reports - List comment reports
 const getReportsHandler = compose(
-  withRateLimit(60000, 100),
-  withAuth
-)(async (request: NextRequest, context) => {
+  withRateLimit(60000, 100)
+)(async (request: NextRequest) => {
   const requestId = getRequestId(request)
-  
+
   try {
-    const supabase = context.supabase!
-    const user = context.userProfile!
-    
-    // Check if user is admin
-    if (user.role !== 'admin') {
-      return ApiErrors.forbidden('Admin access required', requestId)
-    }
-    
+    const guard = await requireAdminAction('moderate_comments', requestId)
+    if (!guard.ok) return guard.response
+
     const { searchParams } = new URL(request.url)
     const status = searchParams.get('status')
-    const limit = parseInt(searchParams.get('limit') || '50')
-    const offset = parseInt(searchParams.get('offset') || '0')
-    
-    let query = supabase
+    const limit = Math.min(100, Math.max(1, parseInt(searchParams.get('limit') || '50', 10) || 50))
+    const offset = Math.max(0, parseInt(searchParams.get('offset') || '0', 10) || 0)
+
+    let query = guard.supabase
       .from('comment_reports')
-      .select(`
+      .select(
+        `
         *,
         comments (
           id,
@@ -53,139 +56,141 @@ const getReportsHandler = compose(
           last_name,
           email
         )
-      `, { count: 'exact' })
+      `,
+        { count: 'exact' }
+      )
       .order('created_at', { ascending: false })
       .range(offset, offset + limit - 1)
-    
-    if (status) {
+
+    if (status && ['pending', 'reviewed', 'resolved', 'dismissed'].includes(status)) {
       query = query.eq('status', status)
     }
-    
+
     const { data, error, count } = await query
-    
     if (error) {
       return ApiErrors.fromDatabaseError(error, 'get_reports', requestId)
     }
-    
+
     return NextResponse.json({
-      reports: data,
-      total: count,
+      reports: data || [],
+      total: count || 0,
       limit,
-      offset
+      offset,
     })
   } catch (error) {
-    return ApiErrors.internal(error, 'get_reports', requestId)
+    return handleBoundaryError(error, 'get_reports', requestId)
   }
 })
 
-// PATCH /api/admin/comments/reports/[id] - Update report
 const updateReportHandler = compose(
-  withRateLimit(60000, 100),
-  withAuth
-)(async (request: NextRequest, context) => {
+  withRateLimit(60000, 100)
+)(async (request: NextRequest) => {
   const requestId = getRequestId(request)
-  
+
   try {
-    const supabase = context.supabase!
-    const user = context.userProfile!
-    
-    // Check if user is admin
-    if (user.role !== 'admin') {
-      return ApiErrors.forbidden('Admin access required', requestId)
-    }
-    
-    const body = await request.json()
-    const validatedData = updateReportSchema.parse(body)
-    
-    // Extract report ID from URL
+    const guard = await requireAdminAction('moderate_comments', requestId)
+    if (!guard.ok) return guard.response
+
+    const rawBody = await readBoundedJson(request)
+    const validatedData = updateReportSchema.parse(rawBody)
+
     const url = new URL(request.url)
-    const reportId = url.pathname.split('/').pop()
-    
-    if (!reportId) {
-      return ApiErrors.validation(
-        { reportId: ['Report ID is required'] },
-        'update_report',
-        requestId
-      )
+    const reportId = validatedData.id || url.searchParams.get('id')
+    if (!reportId || !z.string().uuid().safeParse(reportId).success) {
+      return ApiErrors.invalidInput('Valid report ID is required', undefined, requestId)
     }
-    
-    // Get the report to find the comment ID
-    const { data: report } = await supabase
+
+    const { data: report } = await guard.supabase
       .from('comment_reports')
-      .select('comment_id')
+      .select('comment_id, comments(status)')
       .eq('id', reportId)
       .single()
-    
+
     if (!report) {
-      return ApiErrors.notFound('Report not found', requestId)
+      return ApiErrors.notFound('Report', 'update_report', requestId)
     }
-    
-    // Update the report
-    const { error: reportError } = await supabase
-      .from('comment_reports')
-      .update({
-        status: validatedData.status,
-        reviewed_by: user.id,
-        reviewed_at: new Date().toISOString(),
-        updated_at: new Date().toISOString()
-      })
-      .eq('id', reportId)
-    
-    if (reportError) {
-      return ApiErrors.fromDatabaseError(reportError, 'update_report', requestId)
-    }
-    
-    // If a comment action is specified, update the comment
+
     if (validatedData.commentAction) {
-      const { error: commentError } = await supabase
+      const commentObj = Array.isArray((report as any).comments)
+        ? (report as any).comments[0]
+        : (report as any).comments
+      const currentStatus = normalizeModerationStatus(commentObj?.status)
+      if (!currentStatus) {
+        return ApiErrors.conflict(
+          'Comment has missing or unrecognized moderation status',
+          undefined,
+          requestId
+        )
+      }
+      if (!canRoleModerateComment(guard.role, currentStatus, validatedData.commentAction)) {
+        return ApiErrors.conflict(
+          `Illegal moderation transition from '${currentStatus}' to '${validatedData.commentAction}'`,
+          undefined,
+          requestId
+        )
+      }
+
+      // Enforce atomic CAS on comments.status BEFORE marking report resolved
+      const { data: updatedComment, error: commentError } = await guard.supabase
         .from('comments')
         .update({
           status: validatedData.commentAction,
-          updated_at: new Date().toISOString()
+          updated_at: new Date().toISOString(),
         })
         .eq('id', report.comment_id)
-      
+        .eq('status', commentObj.status)
+        .select('id')
+        .maybeSingle()
+
       if (commentError) {
         return ApiErrors.fromDatabaseError(commentError, 'update_comment_status', requestId)
       }
+      if (!updatedComment) {
+        return ApiErrors.conflict(
+          'Comment moderation status changed concurrently; reload and retry',
+          undefined,
+          requestId
+        )
+      }
     }
-    
-    // Log the action
-    await supabase
+
+    const { error: reportError } = await guard.supabase
+      .from('comment_reports')
+      .update({
+        status: validatedData.status,
+        reviewed_by: guard.profileId,
+        reviewed_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', reportId)
+
+    if (reportError) {
+      return ApiErrors.fromDatabaseError(reportError, 'update_report', requestId)
+    }
+
+    await guard.supabase
       .from('activity_logs')
       .insert({
-        user_id: user.id,
+        user_id: guard.profileId,
         action: 'review_report',
         resource_type: 'comment_report',
         resource_id: reportId,
         details: {
           status: validatedData.status,
-          comment_action: validatedData.commentAction
-        }
+          comment_action: validatedData.commentAction,
+        },
       })
-    
+      .then(undefined, () => {})
+
     return NextResponse.json({ success: true })
   } catch (error) {
-    if (error instanceof z.ZodError) {
-      return ApiErrors.validation(error, 'update_report', requestId)
-    }
-    return ApiErrors.internal(error, 'update_report', requestId)
+    return handleBoundaryError(error, 'update_report', requestId)
   }
 })
 
 export const GET = getReportsHandler
 export const PATCH = updateReportHandler
 
-// Handle OPTIONS requests for CORS
 export async function OPTIONS(request: NextRequest) {
-  return new NextResponse(null, {
-    status: 200,
-    headers: {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, PATCH, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-CSRF-Token, X-Requested-With, Clerk-Backend-API-URL, Clerk-Frontend-API-URL',
-      'Access-Control-Allow-Credentials': 'true',
-      'Access-Control-Max-Age': '86400',
-    }
-  })
+  return handleCorsPreflight(request, ['GET', 'PATCH', 'OPTIONS'])
 }

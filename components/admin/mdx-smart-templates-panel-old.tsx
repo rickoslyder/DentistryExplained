@@ -73,15 +73,17 @@ export function MDXSmartTemplatesPanel({ content, onInsert }: SmartTemplatesPane
     setTimeout(() => setCopiedId(null), 2000)
   }
 
-  const categoryIcons = {
+  const categoryIcons: Record<string, typeof Stethoscope> = {
     medical: Stethoscope,
+    clinical: Stethoscope,
     educational: GraduationCap,
     interactive: MessageSquare,
     general: FileText
   }
 
-  const categoryColors = {
+  const categoryColors: Record<string, string> = {
     medical: 'text-red-600',
+    clinical: 'text-purple-600',
     educational: 'text-blue-600',
     interactive: 'text-purple-600',
     general: 'text-gray-600'

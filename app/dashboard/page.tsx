@@ -245,7 +245,7 @@ export default function DashboardPage() {
         )}
         
         {/* Professional Verification Required Alert */}
-        {isProfessional && (!professionalStats?.verificationStatus || professionalStats?.verificationStatus === "not_started") && (
+        {isProfessional && (!professionalStats?.verificationStatus || (professionalStats?.verificationStatus as string) === "not_started") && (
           <Card className="mb-8 border-primary bg-primary/5">
             <CardContent className="pt-6">
               <div className="flex items-center justify-between">

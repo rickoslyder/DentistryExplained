@@ -71,7 +71,7 @@ export function serialize(value: any): string {
   try {
     return JSON.stringify(value)
   } catch (error) {
-    throw new Error(`Failed to serialize value: ${error.message}`)
+    throw new Error(`Failed to serialize value: ${error instanceof Error ? error.message : String(error)}`)
   }
 }
 

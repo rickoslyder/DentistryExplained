@@ -5,6 +5,7 @@ import { webSearch, searchDentalResearch, searchNHSInfo, searchDentalNews, type 
 import { processCitations } from "@/lib/citation-processor"
 import type { Citation } from "@/lib/citation-processor"
 import { getSettings } from "@/lib/settings"
+import { buildConfiguredProxyFetchOptions, safeFetch } from "@/lib/primitives/http-safe"
 
 interface LiteLLMResponse {
   choices: Array<{
@@ -239,7 +240,7 @@ export async function generateAIResponse(
     }
     
     // Add glossary context if available
-    if (userContext.glossaryContext) {
+    if (userContext?.glossaryContext) {
       const { term, definition, pronunciation, example, relatedTerms, category } = userContext.glossaryContext
       messages.push({
         role: "system",
@@ -379,7 +380,7 @@ Provide additional context, examples, and explanations to help the user understa
     // Log to monitoring service if available
     if (typeof window !== 'undefined' && window.gtag) {
       window.gtag('event', 'exception', {
-        description: `LiteLLM API Error: ${error.message}`,
+        description: `LiteLLM API Error: ${error instanceof Error ? error.message : String(error)}`,
         fatal: false,
       })
     }
@@ -388,24 +389,22 @@ Provide additional context, examples, and explanations to help the user understa
   }
 }
 
-// Helper function for retrying failed requests
+// Helper function for retrying failed requests via SSRF-hardened safeFetch
 async function fetchWithRetry(url: string, options: RequestInit, retries = liteLLMConfig.maxRetries): Promise<Response> {
   try {
-    const controller = new AbortController()
-    const timeoutId = setTimeout(() => controller.abort(), liteLLMConfig.requestTimeout)
-    
-    const response = await fetch(url, {
-      ...options,
-      signal: controller.signal,
-    })
-    
-    clearTimeout(timeoutId)
-    
+    const response = await safeFetch(
+      url,
+      buildConfiguredProxyFetchOptions(liteLLMConfig.proxyUrl, {
+        ...options,
+        timeoutMs: liteLLMConfig.requestTimeout,
+      })
+    )
+
     if (!response.ok && retries > 0) {
       await new Promise(resolve => setTimeout(resolve, liteLLMConfig.retryDelay))
       return fetchWithRetry(url, options, retries - 1)
     }
-    
+
     return response
   } catch (error) {
     if (retries > 0) {

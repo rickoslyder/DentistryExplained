@@ -7,6 +7,9 @@ export interface ProfessionalVerification {
   full_name: string
   practice_name?: string
   practice_address?: string
+  practice_phone?: string
+  practice_website?: string
+  practice_email?: string
   verification_status: VerificationStatus
   verification_date?: string
   expiry_date?: string
@@ -43,6 +46,7 @@ export interface VerificationFormData {
   practice_name?: string
   practice_address?: string
   additional_notes?: string
+  professional_title?: string
 }
 
 export interface VerificationStats {

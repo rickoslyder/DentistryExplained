@@ -23,7 +23,11 @@ class UnifiedAnalytics {
   }
 
   // Track event across all platforms
-  track(event: UnifiedEvent) {
+  track(eventOrName: UnifiedEvent | string, propertiesArg?: Record<string, any>) {
+    const event: UnifiedEvent =
+      typeof eventOrName === 'string'
+        ? { name: eventOrName, properties: propertiesArg }
+        : eventOrName
     const { name, properties = {}, revenue, ga4 = true, meta = true, posthog: enablePostHog = true } = event;
 
     // Enhanced Analytics (GA4 + Meta via dataLayer)
@@ -71,6 +75,17 @@ class UnifiedAnalytics {
     this.track({
       name: 'page_view',
       properties: pageData,
+    });
+  }
+
+  trackSearch(query: string, resultsCount: number, searchType: 'site' | 'web' = 'site') {
+    this.track({
+      name: 'search',
+      properties: {
+        search_term: query,
+        results_count: resultsCount,
+        search_type: searchType,
+      },
     });
   }
 
@@ -289,7 +304,7 @@ class UnifiedAnalytics {
 
   private calculateLTV(source: string, amount: number): number {
     // Simple LTV calculation - would be more sophisticated in production
-    const multipliers = {
+    const multipliers: Record<string, number> = {
       'subscription': 12, // Assume 12 month average retention
       'one-time': 1.5, // Assume 50% chance of repeat purchase
       'affiliate': 0.3, // Lower margin on affiliate sales
@@ -300,6 +315,7 @@ class UnifiedAnalytics {
 
 // Export singleton instance
 export const unifiedAnalytics = UnifiedAnalytics.getInstance();
+export const analytics = unifiedAnalytics;
 
 // Export types
 export type { UnifiedEvent };

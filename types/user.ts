@@ -5,6 +5,8 @@ export type Profile = Database['public']['Tables']['profiles']['Row']
 
 // Extended user profile with computed properties
 export interface UserProfile extends Profile {
+  // Optional role column present on profiles table
+  role?: string | null
   // Computed display name
   display_name: string
   // Whether the user is verified as a professional

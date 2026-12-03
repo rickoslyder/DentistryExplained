@@ -19,6 +19,7 @@ import {
   chunk,
   retry
 } from '../utils/helpers'
+import { buildConfiguredProxyFetchOptions, safeFetch } from '@/lib/primitives/http-safe'
 
 interface KVMetadata {
   tags?: string[]
@@ -35,6 +36,17 @@ interface KVListResult {
   }>
   list_complete: boolean
   cursor?: string
+}
+
+function isTimeoutErr(error: unknown): boolean {
+  return (
+    (error instanceof Error && (error.name === 'AbortError' || error.message.includes('timeout'))) ||
+    String(error).includes('timeout')
+  )
+}
+
+function getErrMsg(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
 }
 
 export class CloudflareKVProvider extends BaseCacheProvider {
@@ -64,9 +76,13 @@ export class CloudflareKVProvider extends BaseCacheProvider {
     })
   }
 
+  private kvFetch(url: string, init: RequestInit): Promise<Response> {
+    return safeFetch(url, buildConfiguredProxyFetchOptions(this.apiUrl, init))
+  }
+
   private async testConnection(): Promise<void> {
     try {
-      const response = await fetch(
+      const response = await this.kvFetch(
         `${this.apiUrl}/accounts/${this.accountId}/storage/kv/namespaces/${this.namespaceId}`,
         { 
           method: 'GET',
@@ -79,7 +95,7 @@ export class CloudflareKVProvider extends BaseCacheProvider {
       }
     } catch (error) {
       throw new CacheConnectionError(
-        `Cloudflare KV connection failed: ${error.message}`,
+        `Cloudflare KV connection failed: ${getErrMsg(error)}`,
         this.name
       )
     }
@@ -93,7 +109,7 @@ export class CloudflareKVProvider extends BaseCacheProvider {
   protected async _get<T>(key: string): Promise<T | null> {
     try {
       const response = await retry(() => 
-        fetch(this.getKVUrl(key), {
+        this.kvFetch(this.getKVUrl(key), {
           method: 'GET',
           headers: this.headers
         })
@@ -118,7 +134,7 @@ export class CloudflareKVProvider extends BaseCacheProvider {
         )
       }
     } catch (error) {
-      if (error.name === 'AbortError' || error.message?.includes('timeout')) {
+      if (isTimeoutErr(error)) {
         throw new CacheTimeoutError(
           `Cloudflare KV get timeout for key ${key}`,
           this.name,
@@ -152,7 +168,7 @@ export class CloudflareKVProvider extends BaseCacheProvider {
       }
 
       const response = await retry(() =>
-        fetch(this.getKVUrl(key), {
+        this.kvFetch(this.getKVUrl(key), {
           method: 'PUT',
           headers: this.headers,
           body: JSON.stringify(body)
@@ -163,14 +179,14 @@ export class CloudflareKVProvider extends BaseCacheProvider {
         throw new Error(`HTTP ${response.status}: ${response.statusText}`)
       }
     } catch (error) {
-      if (error.name === 'AbortError' || error.message?.includes('timeout')) {
+      if (isTimeoutErr(error)) {
         throw new CacheTimeoutError(
           `Cloudflare KV set timeout for key ${key}`,
           this.name,
           'set'
         )
       }
-      if (error.message?.includes('serialize')) {
+      if (getErrMsg(error).includes('serialize')) {
         throw new CacheSerializationError(
           `Failed to serialize value for key ${key}`,
           this.name
@@ -183,7 +199,7 @@ export class CloudflareKVProvider extends BaseCacheProvider {
   protected async _delete(key: string): Promise<boolean> {
     try {
       const response = await retry(() =>
-        fetch(this.getKVUrl(key), {
+        this.kvFetch(this.getKVUrl(key), {
           method: 'DELETE',
           headers: this.headers
         })
@@ -191,7 +207,7 @@ export class CloudflareKVProvider extends BaseCacheProvider {
 
       return response.ok || response.status === 404
     } catch (error) {
-      if (error.name === 'AbortError' || error.message?.includes('timeout')) {
+      if (isTimeoutErr(error)) {
         throw new CacheTimeoutError(
           `Cloudflare KV delete timeout for key ${key}`,
           this.name,
@@ -205,7 +221,7 @@ export class CloudflareKVProvider extends BaseCacheProvider {
   protected async _exists(key: string): Promise<boolean> {
     try {
       const response = await retry(() =>
-        fetch(this.getKVUrl(key), {
+        this.kvFetch(this.getKVUrl(key), {
           method: 'HEAD',
           headers: this.headers
         })
@@ -213,7 +229,7 @@ export class CloudflareKVProvider extends BaseCacheProvider {
 
       return response.ok
     } catch (error) {
-      if (error.name === 'AbortError' || error.message?.includes('timeout')) {
+      if (isTimeoutErr(error)) {
         throw new CacheTimeoutError(
           `Cloudflare KV exists timeout for key ${key}`,
           this.name,
@@ -236,7 +252,7 @@ export class CloudflareKVProvider extends BaseCacheProvider {
       
       for (const batch of batches) {
         const response = await retry(() =>
-          fetch(
+          this.kvFetch(
             `${this.apiUrl}/accounts/${this.accountId}/storage/kv/namespaces/${this.namespaceId}/bulk`,
             {
               method: 'DELETE',
@@ -251,7 +267,7 @@ export class CloudflareKVProvider extends BaseCacheProvider {
         }
       }
     } catch (error) {
-      if (error.name === 'AbortError' || error.message?.includes('timeout')) {
+      if (isTimeoutErr(error)) {
         throw new CacheTimeoutError(
           'Cloudflare KV clear timeout',
           this.name,
@@ -267,7 +283,7 @@ export class CloudflareKVProvider extends BaseCacheProvider {
       const keys = await this._keys()
       return keys.length
     } catch (error) {
-      if (error.name === 'AbortError' || error.message?.includes('timeout')) {
+      if (isTimeoutErr(error)) {
         throw new CacheTimeoutError(
           'Cloudflare KV size timeout',
           this.name,
@@ -294,7 +310,7 @@ export class CloudflareKVProvider extends BaseCacheProvider {
         }
 
         const response = await retry(() =>
-          fetch(url.toString(), {
+          this.kvFetch(url.toString(), {
             method: 'GET',
             headers: this.headers
           })
@@ -312,7 +328,7 @@ export class CloudflareKVProvider extends BaseCacheProvider {
 
       return keys
     } catch (error) {
-      if (error.name === 'AbortError' || error.message?.includes('timeout')) {
+      if (isTimeoutErr(error)) {
         throw new CacheTimeoutError(
           'Cloudflare KV keys timeout',
           this.name,
@@ -331,7 +347,7 @@ export class CloudflareKVProvider extends BaseCacheProvider {
       url.searchParams.set('limit', '1')
 
       const response = await retry(() =>
-        fetch(url.toString(), {
+        this.kvFetch(url.toString(), {
           method: 'GET',
           headers: this.headers
         })
@@ -351,7 +367,7 @@ export class CloudflareKVProvider extends BaseCacheProvider {
       const remainingSeconds = Math.floor((keyData.expiration * 1000 - Date.now()) / 1000)
       return remainingSeconds > 0 ? remainingSeconds : -1
     } catch (error) {
-      if (error.name === 'AbortError' || error.message?.includes('timeout')) {
+      if (isTimeoutErr(error)) {
         throw new CacheTimeoutError(
           `Cloudflare KV ttl timeout for key ${key}`,
           this.name,
@@ -374,7 +390,7 @@ export class CloudflareKVProvider extends BaseCacheProvider {
       await this._set(key, value, seconds)
       return true
     } catch (error) {
-      if (error.name === 'AbortError' || error.message?.includes('timeout')) {
+      if (isTimeoutErr(error)) {
         throw new CacheTimeoutError(
           `Cloudflare KV expire timeout for key ${key}`,
           this.name,
@@ -423,7 +439,7 @@ export class CloudflareKVProvider extends BaseCacheProvider {
       
       for (const batch of batches) {
         const response = await retry(() =>
-          fetch(
+          this.kvFetch(
             `${this.apiUrl}/accounts/${this.accountId}/storage/kv/namespaces/${this.namespaceId}/bulk`,
             {
               method: 'PUT',
@@ -444,7 +460,7 @@ export class CloudflareKVProvider extends BaseCacheProvider {
         this.monitor.recordSet(fullKey, calculateSize(item.value), 0)
       }
     } catch (error) {
-      if (error.name === 'AbortError' || error.message?.includes('timeout')) {
+      if (isTimeoutErr(error)) {
         throw new CacheTimeoutError(
           'Cloudflare KV mset timeout',
           this.name,
@@ -484,7 +500,7 @@ export class CloudflareKVProvider extends BaseCacheProvider {
     url.searchParams.set('limit', '1')
 
     try {
-      const response = await fetch(url.toString(), {
+      const response = await this.kvFetch(url.toString(), {
         method: 'GET',
         headers: this.headers
       })
@@ -506,15 +522,16 @@ export class CloudflareKVProvider extends BaseCacheProvider {
     const items: CacheItem[] = []
     
     // Get all keys for each tag
-    const keysByTag = await Promise.all(
-      tags.map(tag => this._get<string[]>(`__tag:${tag}`) || [])
+    const keysByTag: string[][] = await Promise.all(
+      tags.map(async tag => (await this._get<string[]>(`__tag:${tag}`)) || [])
     )
+    if (keysByTag.length === 0) return []
     
     // Find intersection
-    const allKeys = keysByTag.reduce((acc, keys) => {
+    const allKeys = keysByTag.reduce<string[]>((acc, keys) => {
       if (acc.length === 0) return keys
       return acc.filter(key => keys.includes(key))
-    })
+    }, [])
     
     // Get values for matching keys
     for (const key of allKeys) {

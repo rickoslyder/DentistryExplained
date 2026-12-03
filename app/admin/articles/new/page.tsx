@@ -1,4 +1,5 @@
 import { ArticleEditor } from '@/components/admin/article-editor'
+import { requireAdminPageAction } from '@/lib/primitives/auth-guard'
 export const dynamic = 'force-dynamic'
 
 import { createServerSupabaseClient } from '@/lib/supabase-auth'
@@ -15,6 +16,7 @@ async function getCategories() {
 }
 
 export default async function NewArticlePage() {
+  await requireAdminPageAction('manage_articles')
   const categories = await getCategories()
   
   return (

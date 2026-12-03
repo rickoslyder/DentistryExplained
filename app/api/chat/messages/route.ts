@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { withAuth, withRateLimit, compose } from '@/lib/api-middleware'
 import { ApiErrors, getRequestId } from '@/lib/api-errors'
+import { handleBoundaryError, readBoundedJson } from '@/lib/primitives/api-boundary'
 import { supabaseAdmin } from '@/lib/supabase'
 
 // Schema for saving assistant message
@@ -19,7 +20,7 @@ const saveMessageHandler = compose(
   const requestId = getRequestId(request)
   
   try {
-    const body = await request.json()
+    const body = await readBoundedJson(request)
     const params = saveMessageSchema.parse(body)
     const { sessionId, content, role, metadata } = params
     const { userProfile } = context
@@ -63,10 +64,7 @@ const saveMessageHandler = compose(
       messageId: message.id
     })
   } catch (error) {
-    if (error instanceof z.ZodError) {
-      return ApiErrors.fromValidationError(error, requestId)
-    }
-    return ApiErrors.internal(error, 'save_message', requestId)
+    return handleBoundaryError(error, 'chat-save-message', requestId)
   }
 })
 

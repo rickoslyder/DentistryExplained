@@ -1,4 +1,5 @@
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib'
+import { safeOwnGet } from '@/lib/primitives/sanitize'
 
 interface PracticeDetails {
   practiceName: string
@@ -442,10 +443,29 @@ I consent to the procedure described above.
   }
 }
 
+export const ALLOWED_CONSENT_FORM_IDS = Object.keys(consentFormTemplates) as readonly string[]
+
+export function isValidConsentFormId(formId: string): boolean {
+  return safeOwnGet(consentFormTemplates, formId) !== undefined
+}
+
+export class UnknownConsentFormError extends Error {
+  constructor(formId: string) {
+    super(`Unknown consent form template: ${formId}`)
+    this.name = 'UnknownConsentFormError'
+  }
+}
+
 export async function generateConsentFormPDF(
   formId: string,
   practiceDetails: PracticeDetails
 ): Promise<Buffer> {
+  // Prototype-safe own-property lookup; reject unknown IDs instead of falling back
+  const template = safeOwnGet(consentFormTemplates, formId)
+  if (!template) {
+    throw new UnknownConsentFormError(formId)
+  }
+
   // Create a new PDF document
   const pdfDoc = await PDFDocument.create()
   const timesRomanFont = await pdfDoc.embedFont(StandardFonts.TimesRoman)
@@ -455,9 +475,6 @@ export async function generateConsentFormPDF(
   // Add a page
   const page = pdfDoc.addPage([612, 792]) // Letter size
   const { width, height } = page.getSize()
-
-  // Get template
-  const template = consentFormTemplates[formId] || consentFormTemplates['extraction-simple']
 
   let yPosition = height - 50
 

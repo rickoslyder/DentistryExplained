@@ -1,8 +1,12 @@
+import { requireAdminAction } from '@/lib/primitives/auth-guard'
 import { NextRequest, NextResponse } from 'next/server';
 import { createGA4Client } from '@/lib/ga4-api';
 import { auth } from '@clerk/nextjs/server';
 
 export async function GET(request: NextRequest) {
+  const _adminGuard = await requireAdminAction('view_analytics')
+  if (!_adminGuard.ok) return _adminGuard.response
+
   try {
     // Check authentication
     const { userId } = await auth();

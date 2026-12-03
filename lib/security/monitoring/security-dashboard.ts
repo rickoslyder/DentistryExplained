@@ -280,9 +280,10 @@ export class SecurityDashboard {
     config: Record<string, any>,
     alert: SecurityAlert
   ): Promise<void> {
-    if (!config.url) return
+    if (!config.url || typeof config.url !== 'string') return
 
-    await fetch(config.url, {
+    const { safeFetch } = await import('@/lib/primitives/http-safe')
+    await safeFetch(config.url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

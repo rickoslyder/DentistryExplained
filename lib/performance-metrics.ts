@@ -30,6 +30,9 @@ class PerformanceMetricsCollector {
   private static instance: PerformanceMetricsCollector
   private metricsQueue: any[] = []
   private isInitialized = false
+  private flushIntervalId: ReturnType<typeof setInterval> | null = null
+  private beforeUnloadHandler: (() => void) | null = null
+  private observers: PerformanceObserver[] = []
 
   private constructor() {}
 
@@ -57,11 +60,36 @@ class PerformanceMetricsCollector {
     // Observe long tasks
     this.observeLongTasks()
     
-    // Send metrics every 30 seconds
-    setInterval(() => this.flushMetrics(), 30000)
+    // Send metrics every 30 seconds (stored handle for clean teardown)
+    this.flushIntervalId = setInterval(() => this.flushMetrics(), 30000)
     
     // Send metrics on page unload
-    window.addEventListener('beforeunload', () => this.flushMetrics())
+    this.beforeUnloadHandler = () => this.flushMetrics()
+    window.addEventListener('beforeunload', this.beforeUnloadHandler)
+  }
+
+  destroy() {
+    if (this.flushIntervalId !== null) {
+      clearInterval(this.flushIntervalId)
+      this.flushIntervalId = null
+    }
+    if (typeof window !== 'undefined' && this.beforeUnloadHandler) {
+      window.removeEventListener('beforeunload', this.beforeUnloadHandler)
+      this.beforeUnloadHandler = null
+    }
+    for (const observer of this.observers) {
+      try {
+        observer.disconnect()
+      } catch {
+        // Ignore disconnect errors
+      }
+    }
+    this.observers = []
+    this.isInitialized = false
+  }
+
+  stop() {
+    this.destroy()
   }
 
   private observeWebVitals() {
@@ -78,6 +106,7 @@ class PerformanceMetricsCollector {
           })
         })
         lcpObserver.observe({ entryTypes: ['largest-contentful-paint'] })
+        this.observers.push(lcpObserver)
       } catch (e) {
         console.warn('LCP observer not supported')
       }
@@ -94,6 +123,7 @@ class PerformanceMetricsCollector {
           })
         })
         fidObserver.observe({ entryTypes: ['first-input'] })
+        this.observers.push(fidObserver)
       } catch (e) {
         console.warn('FID observer not supported')
       }
@@ -114,6 +144,7 @@ class PerformanceMetricsCollector {
           })
         })
         clsObserver.observe({ entryTypes: ['layout-shift'] })
+        this.observers.push(clsObserver)
       } catch (e) {
         console.warn('CLS observer not supported')
       }
@@ -165,6 +196,7 @@ class PerformanceMetricsCollector {
           })
         })
         resourceObserver.observe({ entryTypes: ['resource'] })
+        this.observers.push(resourceObserver)
       } catch (e) {
         console.warn('Resource timing observer not supported')
       }
@@ -185,6 +217,7 @@ class PerformanceMetricsCollector {
           })
         })
         longTaskObserver.observe({ entryTypes: ['longtask'] })
+        this.observers.push(longTaskObserver)
       } catch (e) {
         console.warn('Long task observer not supported')
       }
@@ -208,9 +241,12 @@ class PerformanceMetricsCollector {
     this.metricsQueue = []
 
     // Send to analytics
-    analytics.track('performance_metrics', {
-      metrics,
-      count: metrics.length,
+    analytics.track({
+      name: 'performance_metrics',
+      properties: {
+        metrics,
+        count: metrics.length,
+      },
     })
 
     // Also send to server for aggregation

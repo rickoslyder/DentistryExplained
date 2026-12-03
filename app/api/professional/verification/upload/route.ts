@@ -1,69 +1,90 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createServerSupabaseClient } from '@/lib/supabase-auth'
-import { randomUUID } from 'crypto'
+import { randomUUID } from 'node:crypto'
 import { ApiErrors, mapDatabaseError } from '@/lib/api-errors'
 import { withAuth, withRateLimit, compose } from '@/lib/api-middleware'
+import {
+  PayloadTooLargeError,
+  ClientClosedRequestError,
+  readBoundedFormData,
+} from '@/lib/primitives/api-boundary'
+import {
+  sanitizeContentDispositionFilename,
+  validateMediaUpload,
+} from '@/lib/primitives/sanitize'
+import { SECURITY_LIMITS } from '@/lib/state/security-policy'
 import { z } from 'zod'
 
-const MAX_FILE_SIZE = 10 * 1024 * 1024 // 10MB
-const ALLOWED_MIME_TYPES = ['application/pdf', 'image/jpeg', 'image/png', 'image/jpg']
-const ALLOWED_EXTENSIONS = ['.pdf', '.jpg', '.jpeg', '.png']
-
-// Document types schema
 const documentTypeSchema = z.enum([
   'gdc_certificate',
   'id_verification',
   'practice_proof',
-  'other'
+  'other',
 ])
 
 const uploadHandler = compose(
-  withRateLimit(60000, 10), // 10 uploads per minute
+  withRateLimit(60000, 10),
   withAuth
 )(async (request: NextRequest, context) => {
   const { userId, supabase } = context
 
   let formData: FormData
   try {
-    formData = await request.formData()
+    formData = await readBoundedFormData(
+      request,
+      SECURITY_LIMITS.mediaUploadBytes + 1024 * 64
+    )
   } catch (error) {
-    return ApiErrors.invalidInput('Invalid form data')
+    if (error instanceof PayloadTooLargeError) {
+      return ApiErrors.fileTooLarge('10MB', context.requestId)
+    }
+    if (error instanceof ClientClosedRequestError) {
+      return NextResponse.json({ error: 'Request aborted by client' }, { status: 499 })
+    }
+    return ApiErrors.invalidInput('Invalid form data', undefined, context.requestId)
   }
-  
-  const file = formData.get('file') as File
-  const documentTypeRaw = formData.get('document_type') as string || 'gdc_certificate'
-  
-  if (!file) {
-    return ApiErrors.missingField('file')
+
+  const file = formData.get('file')
+  const documentTypeRaw = (formData.get('document_type') as string) || 'gdc_certificate'
+
+  if (!(file instanceof File)) {
+    return ApiErrors.missingField('file', context.requestId)
   }
-  
-  // Validate document type
+
   const documentTypeResult = documentTypeSchema.safeParse(documentTypeRaw)
   if (!documentTypeResult.success) {
     return ApiErrors.invalidInput('Invalid document type', {
       field: 'document_type',
-      allowed: ['gdc_certificate', 'id_verification', 'practice_proof', 'other']
-    })
+      allowed: ['gdc_certificate', 'id_verification', 'practice_proof', 'other'],
+    }, context.requestId)
   }
   const documentType = documentTypeResult.data
 
-  // Validate file size
-  if (file.size > MAX_FILE_SIZE) {
-    return ApiErrors.fileTooLarge('10MB')
+  if (file.size > SECURITY_LIMITS.mediaUploadBytes) {
+    return ApiErrors.fileTooLarge('10MB', context.requestId)
   }
 
-  // Validate file type
-  if (!ALLOWED_MIME_TYPES.includes(file.type)) {
-    return ApiErrors.invalidFile(`Unsupported file type: ${file.type}. Allowed: PDF, JPEG, PNG`)
+  let buffer: Uint8Array
+  try {
+    buffer = new Uint8Array(await file.arrayBuffer())
+  } catch (error) {
+    return ApiErrors.internal(error, 'file processing', context.requestId)
   }
 
-  // Validate file extension
-  const fileExt = file.name.substring(file.name.lastIndexOf('.')).toLowerCase()
-  if (!ALLOWED_EXTENSIONS.includes(fileExt)) {
-    return ApiErrors.invalidFile(`Invalid file extension: ${fileExt}. Allowed: ${ALLOWED_EXTENSIONS.join(', ')}`)
+  const validation = validateMediaUpload({
+    bytes: buffer,
+    declaredMime: file.type,
+    originalName: file.name,
+    maxBytes: SECURITY_LIMITS.mediaUploadBytes,
+    verificationOnly: true,
+  })
+
+  if (!validation.valid) {
+    if (validation.status === 413) {
+      return ApiErrors.fileTooLarge('10MB', context.requestId)
+    }
+    return ApiErrors.invalidFile(validation.reason, context.requestId)
   }
 
-  // Get user's pending verification
   const { data: verification, error: verificationError } = await supabase
     .from('professional_verifications')
     .select('*')
@@ -73,90 +94,66 @@ const uploadHandler = compose(
 
   if (verificationError) {
     if (verificationError.code === 'PGRST116') {
-      return ApiErrors.notFound('Pending verification. Please submit verification details first')
+      return ApiErrors.notFound('Pending verification. Please submit verification details first', undefined, context.requestId)
     }
-    return mapDatabaseError(verificationError)
+    return mapDatabaseError(verificationError, 'lookup_verification', context.requestId)
   }
 
-  // Generate unique filename
   const fileId = randomUUID()
-  const fileName = `${userId}/${verification.id}/${fileId}${fileExt}`
-  
-  // Upload to Supabase Storage
-  let buffer: Uint8Array
-  try {
-    const arrayBuffer = await file.arrayBuffer()
-    buffer = new Uint8Array(arrayBuffer)
-  } catch (error) {
-    return ApiErrors.internal(error, 'file processing')
-  }
-  
-  const { data: uploadData, error: uploadError } = await supabase.storage
+  const storagePath = `${userId}/${verification.id}/${fileId}${validation.canonicalExtension}`
+  const safeDisplayName = sanitizeContentDispositionFilename(file.name)
+
+  const { error: uploadError } = await supabase.storage
     .from('verification-documents')
-    .upload(fileName, buffer, {
-      contentType: file.type,
-      upsert: false
+    .upload(storagePath, buffer, {
+      contentType: validation.mime,
+      upsert: false,
     })
 
   if (uploadError) {
-    console.error('[Upload] Storage error:', uploadError)
-    return ApiErrors.internal(uploadError, 'file upload')
+    console.error('[Upload] Storage error:', uploadError.message)
+    return ApiErrors.internal(uploadError, 'file upload', context.requestId)
   }
 
-  // Get public URL
-  const { data: { publicUrl } } = supabase.storage
-    .from('verification-documents')
-    .getPublicUrl(fileName)
-
-  // Create document record
+  // Store ONLY the private storage object key — NEVER mint or expose a public URL for identity/GDC documents
   const { data: document, error: docError } = await supabase
     .from('verification_documents')
     .insert({
       verification_id: verification.id,
       document_type: documentType,
-      file_name: file.name,
-      file_url: publicUrl,
-      file_size: file.size,
-      mime_type: file.type,
+      file_name: safeDisplayName,
+      file_url: storagePath,
+      file_size: buffer.byteLength,
+      mime_type: validation.mime,
     })
     .select()
     .single()
 
   if (docError) {
-    console.error('[Upload] Document record error:', docError)
-    
-    // Clean up uploaded file
-    const { error: cleanupError } = await supabase.storage
+    console.error('[Upload] Document record error:', docError.message)
+    await supabase.storage
       .from('verification-documents')
-      .remove([fileName])
-    
-    if (cleanupError) {
-      console.error('[Upload] Failed to cleanup file:', cleanupError)
-    }
-    
-    return mapDatabaseError(docError)
+      .remove([storagePath])
+      .catch(() => {})
+    return mapDatabaseError(docError, 'insert_document', context.requestId)
   }
 
-  // Log activity (non-blocking)
-  supabase.rpc('log_verification_activity', {
-    p_verification_id: verification.id,
-    p_action: 'document_uploaded',
-    p_details: { 
-      document_type: documentType,
-      file_name: file.name,
-      file_size: file.size 
-    }
-  })
-    .then(({ error }) => {
-      if (error) {
-        console.error('[Upload] Failed to log activity:', error)
-      }
+  await supabase
+    .rpc('log_verification_activity', {
+      p_verification_id: verification.id,
+      p_action: 'document_uploaded',
+      p_details: {
+        document_type: documentType,
+        file_name: safeDisplayName,
+        file_size: buffer.byteLength,
+      },
     })
+    .then(undefined, () => {})
 
-  return NextResponse.json({ 
+  return NextResponse.json({
     document,
     message: 'Document uploaded successfully',
-    requestId: context.requestId
+    requestId: context.requestId,
   })
 })
 

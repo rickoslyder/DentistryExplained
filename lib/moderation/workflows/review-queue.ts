@@ -5,9 +5,13 @@
  */
 
 import { ContentItem, ModerationResult, ReviewItem, ReviewAction, ReviewStatus } from '../types'
-import { supabase } from '@/lib/supabase'
+import { supabase, supabaseAdmin } from '@/lib/supabase'
 import { cacheManager } from '@/lib/cache'
 import { getSettings } from '@/lib/settings'
+import { safeFetch } from '@/lib/primitives/http-safe'
+import { canTransitionModeration, normalizeModerationStatus } from '@/lib/state/workflows'
+
+const getDb = () => supabaseAdmin || supabase
 
 export class ReviewQueue {
   private static readonly CACHE_PREFIX = 'moderation:queue:'
@@ -175,7 +179,8 @@ export class ReviewQueue {
     decision: ReviewAction,
     notes?: string
   ): Promise<ReviewItem> {
-    const { data: item, error: fetchError } = await supabase
+    const db = getDb()
+    const { data: item, error: fetchError } = await db
       .from('moderation_queue')
       .select('*')
       .eq('id', itemId)
@@ -185,8 +190,18 @@ export class ReviewQueue {
       throw new Error('Review item not found')
     }
 
-    // Update review item
-    const { data, error } = await supabase
+    if (item.status === 'reviewed') {
+      throw new Error('Review item was already reviewed')
+    }
+
+    const currentModStatus = normalizeModerationStatus(item.status) ?? 'pending'
+    const nextModStatus = decision === 'approve' ? 'approved' : decision === 'edit' ? 'flagged' : 'rejected'
+    if (!canTransitionModeration(currentModStatus, nextModStatus)) {
+      throw new Error(`Illegal moderation transition from ${currentModStatus} to ${nextModStatus}`)
+    }
+
+    // Atomic status precondition prevents double-review race conditions
+    const { data, error } = await db
       .from('moderation_queue')
       .update({
         status: 'reviewed' as ReviewStatus,
@@ -197,12 +212,13 @@ export class ReviewQueue {
         updated_at: new Date().toISOString()
       })
       .eq('id', itemId)
+      .in('status', ['pending', 'in_review'])
       .select()
       .single()
 
-    if (error) {
+    if (error || !data) {
       console.error('Failed to review item:', error)
-      throw new Error('Failed to review item')
+      throw new Error('Review item was already reviewed concurrently')
     }
 
     // Apply the decision
@@ -453,13 +469,15 @@ export class ReviewQueue {
    * Get content table name by type
    */
   private static getContentTable(type: ContentItem['type']): string | null {
-    const tables: Record<ContentItem['type'], string> = {
+    const tables: Partial<Record<ContentItem['type'], string>> = {
       'comment': 'comments',
       'article': 'articles',
       'chat_message': 'chat_messages',
       'review': 'reviews',
       'question': 'questions',
-      'answer': 'answers'
+      'answer': 'answers',
+      'profile': 'profiles',
+      'practice_listing': 'practices'
     }
     return tables[type] || null
   }
@@ -527,9 +545,9 @@ export class ReviewQueue {
     const settings = await getSettings()
     const webhookUrl = settings.moderation?.webhooks?.[event]
 
-    if (webhookUrl) {
+    if (webhookUrl && typeof webhookUrl === 'string') {
       try {
-        await fetch(webhookUrl, {
+        await safeFetch(webhookUrl, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -547,7 +565,7 @@ export class ReviewQueue {
    * Invalidate cache
    */
   private static async invalidateCache(): Promise<void> {
-    await cacheManager.invalidateTag('review-queue')
+    await cacheManager.invalidateByTags(['review-queue'])
   }
 
   /**

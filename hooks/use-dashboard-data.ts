@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useEffect } from "react"
+import { useState, useEffect, useRef, useCallback } from "react"
 import { useUser } from "@clerk/nextjs"
 
 interface DashboardStats {
@@ -40,62 +40,78 @@ export function useDashboardData() {
   const [recentReading, setRecentReading] = useState<RecentArticle[]>([])
   const [professionalStats, setProfessionalStats] = useState<ProfessionalStats | null>(null)
   const [isLoading, setIsLoading] = useState(true)
+  const abortControllerRef = useRef<AbortController | null>(null)
+  const mountedRef = useRef(true)
 
-  useEffect(() => {
-    if (isLoaded && user) {
-      fetchDashboardData()
-    }
-  }, [isLoaded, user])
-
-  const fetchDashboardData = async () => {
+  const fetchDashboardData = useCallback(async () => {
     if (!user) return
+
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort()
+    }
+    const controller = new AbortController()
+    abortControllerRef.current = controller
 
     setIsLoading(true)
     try {
-      // Fetch real dashboard stats from API
       const response = await fetch('/api/dashboard/stats', {
         credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
         },
+        signal: controller.signal,
       })
-      
+
       if (!response.ok) {
         throw new Error('Failed to fetch dashboard stats')
       }
 
       const data = await response.json()
-      
-      // Set stats from API response
+      if (!mountedRef.current || controller.signal.aborted) return
+
       setStats(data.stats)
-      
-      // Format recent reading with time ago
-      const formattedReading = data.recentReading.map((article: any) => ({
+
+      const formattedReading = (data.recentReading || []).map((article: any) => ({
         ...article,
-        timeAgo: getTimeAgo(new Date(article.lastReadAt))
+        timeAgo: getTimeAgo(new Date(article.lastReadAt)),
       }))
       setRecentReading(formattedReading)
-      
-      // Set professional stats if available
+
       if (data.professionalStats) {
         setProfessionalStats(data.professionalStats)
       }
     } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') return
+      if (!mountedRef.current) return
       console.error("Error fetching dashboard data:", error)
-      // Fallback to empty data on error
       setStats({
         articlesRead: 0,
         readingTimeMinutes: 0,
         bookmarksCount: 0,
         articlesCompleted: 0,
         currentStreak: 0,
-        progress: 0
+        progress: 0,
       })
       setRecentReading([])
     } finally {
-      setIsLoading(false)
+      if (mountedRef.current && !controller.signal.aborted) {
+        setIsLoading(false)
+      }
     }
-  }
+  }, [user])
+
+  useEffect(() => {
+    mountedRef.current = true
+    if (isLoaded && user) {
+      void fetchDashboardData()
+    }
+    return () => {
+      mountedRef.current = false
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort()
+      }
+    }
+  }, [isLoaded, user, fetchDashboardData])
 
   return {
     stats,

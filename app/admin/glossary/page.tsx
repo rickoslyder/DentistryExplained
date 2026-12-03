@@ -1,5 +1,6 @@
 import { Metadata } from 'next'
 import { createServerSupabaseClient } from '@/lib/supabase-auth'
+import { requireAdminPageAction } from '@/lib/primitives/auth-guard'
 import { GlossaryPageClient } from '@/components/admin/glossary-page-client'
 
 export const metadata: Metadata = {
@@ -60,6 +61,7 @@ async function getGlossaryStats() {
 }
 
 export default async function AdminGlossaryPage() {
+  await requireAdminPageAction('manage_glossary')
   const stats = await getGlossaryStats()
 
   return <GlossaryPageClient stats={stats} />

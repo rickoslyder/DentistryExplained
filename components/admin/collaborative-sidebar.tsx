@@ -20,7 +20,7 @@ import {
   Edit,
   ChevronRight,
 } from 'lucide-react'
-import { createServerSupabaseClient } from '@/lib/supabase-auth'
+import { supabase } from '@/lib/supabase'
 
 interface ActiveUser {
   id: string
@@ -85,10 +85,9 @@ export function CollaborativeSidebar({ articleId, currentUserId }: Collaborative
   useEffect(() => {
     fetchActiveUsers()
     fetchCommentsSummary()
+    if (!supabase) return
 
     // Set up real-time subscriptions
-    const supabase = createServerSupabaseClient()
-    
     // Active users subscription
     const presenceChannel = supabase.channel(`article-presence:${articleId}`)
       .on('presence', { event: 'sync' }, () => {

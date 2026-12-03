@@ -1,11 +1,35 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { Webhook } from 'svix'
 import { syncUserProfile, deleteUserProfile } from '@/lib/clerk-supabase-sync'
+import { handleBoundaryError, readBoundedText } from '@/lib/primitives/api-boundary'
+import { SECURITY_LIMITS } from '@/lib/state/security-policy'
 
-const webhookSecret = process.env.CLERK_WEBHOOK_SECRET
+interface ClerkWebhookEvent {
+  type: string
+  data: {
+    id: string
+    email_addresses?: Array<{ email_address: string }>
+    emailAddresses?: Array<{ emailAddress: string }>
+    first_name?: string | null
+    firstName?: string | null
+    last_name?: string | null
+    lastName?: string | null
+    image_url?: string | null
+    imageUrl?: string | null
+    public_metadata?: {
+      userType?: 'patient' | 'professional'
+      role?: 'user' | 'admin' | 'editor'
+    }
+    publicMetadata?: {
+      userType?: 'patient' | 'professional'
+      role?: 'user' | 'admin' | 'editor'
+    }
+  }
+}
 
 export async function POST(request: NextRequest) {
   try {
+    const webhookSecret = process.env.CLERK_WEBHOOK_SECRET
     if (!webhookSecret) {
       return NextResponse.json(
         { error: 'Webhook secret not configured' },
@@ -13,68 +37,69 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    // Get the headers
-    const headerPayload = request.headers
-    const svixId = headerPayload.get('svix-id')
-    const svixTimestamp = headerPayload.get('svix-timestamp')
-    const svixSignature = headerPayload.get('svix-signature')
+    const svixId = request.headers.get('svix-id')
+    const svixTimestamp = request.headers.get('svix-timestamp')
+    const svixSignature = request.headers.get('svix-signature')
 
-    // If there are no headers, error out
     if (!svixId || !svixTimestamp || !svixSignature) {
       return NextResponse.json(
-        { error: 'Error occurred -- no svix headers' },
+        { error: 'Missing required Svix signature headers' },
         { status: 400 }
       )
     }
 
-    // Get the body
-    const payload = await request.json()
-    const body = JSON.stringify(payload)
+    // Read EXACT raw bytes with streaming byte cap BEFORE verifying Svix HMAC signature
+    const rawBody = await readBoundedText(request, SECURITY_LIMITS.webhookBytes)
 
-    // Create a new Svix instance with your secret
     const wh = new Webhook(webhookSecret)
+    let evt: ClerkWebhookEvent
 
-    let evt: any
-
-    // Verify the payload with the headers
     try {
-      evt = wh.verify(body, {
+      evt = wh.verify(rawBody, {
         'svix-id': svixId,
         'svix-timestamp': svixTimestamp,
         'svix-signature': svixSignature,
-      }) as any
+      }) as ClerkWebhookEvent
     } catch (err) {
-      console.error('Error verifying webhook:', err)
+      console.error('Webhook signature verification failed:', err instanceof Error ? err.message : 'Invalid signature')
       return NextResponse.json(
-        { error: 'Error occurred -- webhook verification failed' },
+        { error: 'Webhook verification failed' },
         { status: 400 }
       )
     }
 
-    // Handle the webhook
     const eventType = evt.type
-    console.log('Webhook received:', eventType)
 
     switch (eventType) {
       case 'user.created':
-      case 'user.updated':
-        await syncUserProfile(evt.data)
+      case 'user.updated': {
+        const d = evt.data
+        const emailAddresses =
+          d.emailAddresses ??
+          (d.email_addresses || []).map((e) => ({ emailAddress: e.email_address }))
+        await syncUserProfile({
+          id: d.id,
+          emailAddresses,
+          firstName: d.firstName ?? d.first_name ?? null,
+          lastName: d.lastName ?? d.last_name ?? null,
+          imageUrl: d.imageUrl ?? d.image_url ?? null,
+          publicMetadata: d.publicMetadata ?? d.public_metadata,
+        })
         break
-      
+      }
+
       case 'user.deleted':
-        await deleteUserProfile(evt.data.id)
+        if (evt.data?.id) {
+          await deleteUserProfile(evt.data.id)
+        }
         break
-      
+
       default:
-        console.log('Unhandled webhook event:', eventType)
+        break
     }
 
     return NextResponse.json({ received: true })
   } catch (error) {
-    console.error('Webhook error:', error)
-    return NextResponse.json(
-      { error: 'Internal server error' },
-      { status: 500 }
-    )
+    return handleBoundaryError(error, 'clerk-webhook')
   }
 }

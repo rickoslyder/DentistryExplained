@@ -2,8 +2,8 @@
 
 import { useMemo } from 'react'
 import { MDXRemote, MDXRemoteSerializeResult } from 'next-mdx-remote'
-import Image from 'next/image'
-import Link from 'next/link'
+import { sanitizeHtmlSafe } from '@/lib/primitives/sanitize'
+import { safeBaseMdxComponents } from '@/lib/mdx-safe-components'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
@@ -58,25 +58,8 @@ const components = {
     <em className="italic" {...props}>{children}</em>
   ),
   
-  // Links
-  a: ({ href, children, ...props }: any) => {
-    const isInternal = href?.startsWith('/') || href?.startsWith('#')
-    return isInternal ? (
-      <Link href={href} className="text-primary underline-offset-4 hover:underline" {...props}>
-        {children}
-      </Link>
-    ) : (
-      <a 
-        href={href} 
-        target="_blank" 
-        rel="noopener noreferrer"
-        className="text-primary underline-offset-4 hover:underline"
-        {...props}
-      >
-        {children}
-      </a>
-    )
-  },
+  // Links, images, iframes & VideoEmbed inherited from single-owner safeBaseMdxComponents
+  ...safeBaseMdxComponents,
   
   // Lists
   ul: ({ children, ...props }: any) => (
@@ -121,20 +104,6 @@ const components = {
   ),
   td: ({ children, ...props }: any) => (
     <td className="px-4 py-2 border-t" {...props}>{children}</td>
-  ),
-  
-  // Images
-  img: ({ src, alt, ...props }: any) => (
-    <div className="my-4">
-      <Image
-        src={src}
-        alt={alt || ''}
-        width={800}
-        height={400}
-        className="rounded-lg w-full h-auto"
-        {...props}
-      />
-    </div>
   ),
   
   // Horizontal rule
@@ -264,22 +233,6 @@ const components = {
     </ol>
   ),
   
-  VideoEmbed: ({ url, title }: any) => (
-    <div className="video-embed mb-6">
-      <div className="relative pb-[56.25%] h-0">
-        <iframe
-          src={url}
-          title={title || 'Video'}
-          frameBorder="0"
-          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-          allowFullScreen
-          className="absolute top-0 left-0 w-full h-full rounded-lg"
-        />
-      </div>
-      {title && <p className="text-sm text-gray-600 mt-2 text-center">{title}</p>}
-    </div>
-  ),
-  
   Badge,
   Button,
   ChevronRight,
@@ -318,12 +271,11 @@ export default function MDXContent({ content, components: customComponents }: MD
     )
   }
   
-  // Otherwise, render as plain HTML (for preview purposes)
-  // Note: In production, you should serialize MDX on the server
+  // Otherwise, render sanitized HTML (never unsanitized)
   return (
-    <div 
+    <div
       className="mdx-content"
-      dangerouslySetInnerHTML={{ __html: content }}
+      dangerouslySetInnerHTML={{ __html: sanitizeHtmlSafe(content, 'article') }}
     />
   )
 }

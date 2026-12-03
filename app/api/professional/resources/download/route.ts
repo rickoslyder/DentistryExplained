@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { currentUser } from '@clerk/nextjs/server'
 import { createServerSupabaseClient } from '@/lib/supabase-auth'
+import { readBoundedJson, handleBoundaryError } from '@/lib/primitives/api-boundary'
 import { z } from 'zod'
 
 const downloadSchema = z.object({
@@ -16,7 +17,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    const body = await req.json()
+    const body = await readBoundedJson(req)
     const validatedData = downloadSchema.parse(body)
     
     const supabase = await createServerSupabaseClient()
@@ -55,11 +56,11 @@ export async function POST(req: NextRequest) {
     if (validatedData.resourceType === 'consent-form') {
       supabase.rpc('increment_consent_form_downloads', { 
         form_id: validatedData.resourceId 
-      }).catch(err => console.error('Failed to increment download count:', err))
+      }).then(undefined, (err: unknown) => console.error('Failed to increment download count:', err))
     } else if (validatedData.resourceType === 'patient-education') {
       supabase.rpc('increment_education_material_downloads', { 
         material_id: validatedData.resourceId 
-      }).catch(err => console.error('Failed to increment download count:', err))
+      }).then(undefined, (err: unknown) => console.error('Failed to increment download count:', err))
     }
 
     return NextResponse.json({ 
@@ -67,10 +68,6 @@ export async function POST(req: NextRequest) {
       downloadId: download?.id
     })
   } catch (error) {
-    if (error instanceof z.ZodError) {
-      return NextResponse.json({ error: error.errors[0].message }, { status: 400 })
-    }
-    console.error('Download tracking error:', error)
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+    return handleBoundaryError(error, 'professional-resource-download')
   }
 }

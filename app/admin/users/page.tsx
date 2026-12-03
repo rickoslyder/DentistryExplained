@@ -1,15 +1,17 @@
 import { createServerSupabaseClient } from '@/lib/supabase-auth'
 import { UsersManager } from '@/components/admin/users-manager'
+import { buildSafePostgrestIlikeOr } from '@/lib/primitives/sanitize'
+import { requireAdminPageAction } from '@/lib/primitives/auth-guard'
 
 export const dynamic = 'force-dynamic'
 
 interface PageProps {
-  searchParams: { 
+  searchParams: Promise<{ 
     page?: string
     search?: string
     type?: string
     role?: string
-  }
+  }>
 }
 
 async function getUsers(
@@ -27,9 +29,10 @@ async function getUsers(
     .from('profiles')
     .select('*', { count: 'exact' })
   
-  // Apply filters
-  if (search) {
-    query = query.or(`email.ilike.%${search}%,first_name.ilike.%${search}%,last_name.ilike.%${search}%`)
+  // Apply filters (escaped PostgREST .or() query prevents filter injection)
+  const safeOr = buildSafePostgrestIlikeOr(['email', 'first_name', 'last_name'], search)
+  if (safeOr) {
+    query = query.or(safeOr)
   }
   
   if (userType && userType !== 'all') {
@@ -97,7 +100,9 @@ async function getUserStats() {
   }
 }
 
-export default async function UsersPage({ searchParams }: PageProps) {
+export default async function UsersPage({ searchParams: searchParamsPromise }: PageProps) {
+  await requireAdminPageAction('manage_users')
+  const searchParams = await searchParamsPromise
   const currentPage = parseInt(searchParams.page || '1')
   const { users, totalCount } = await getUsers(
     currentPage,

@@ -205,13 +205,13 @@ export function PerformanceMonitor() {
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold">{stats.errorRate}%</div>
-            <div className={`flex items-center gap-1 text-sm ${parseFloat(stats.errorRate) > 1 ? 'text-red-600' : 'text-green-600'}`}>
-              {parseFloat(stats.errorRate) > 1 ? (
+            <div className={`flex items-center gap-1 text-sm ${parseFloat(String(stats.errorRate)) > 1 ? 'text-red-600' : 'text-green-600'}`}>
+              {parseFloat(String(stats.errorRate)) > 1 ? (
                 <TrendingUp className="h-3 w-3" />
               ) : (
                 <TrendingDown className="h-3 w-3" />
               )}
-              <span>{parseFloat(stats.errorRate) > 1 ? 'Above' : 'Below'} threshold</span>
+              <span>{parseFloat(String(stats.errorRate)) > 1 ? 'Above' : 'Below'} threshold</span>
             </div>
           </CardContent>
         </Card>

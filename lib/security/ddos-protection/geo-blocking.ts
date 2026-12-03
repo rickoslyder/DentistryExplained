@@ -71,7 +71,7 @@ export class GeoBlockingService {
       if (geoInfo) {
         await this.cacheGeoInfo(ip, geoInfo)
       }
-      return geoInfo
+      return geoInfo ?? undefined
     } catch (error) {
       console.error('Failed to fetch geo info:', error)
       return undefined
@@ -82,17 +82,26 @@ export class GeoBlockingService {
    * Fetch geo info from external service
    */
   private static async fetchGeoInfo(ip: string): Promise<GeoInfo | undefined> {
-    // Skip for local IPs
-    if (this.isLocalIP(ip)) {
+    const { detectIpVersion, isPrivateOrReservedIp, safeFetch } = await import('@/lib/primitives/http-safe')
+
+    const cleanIp = typeof ip === 'string' ? ip.trim() : ''
+    if (!cleanIp || detectIpVersion(cleanIp) === 0) {
+      return undefined
+    }
+
+    // Skip for local/private IPs
+    if (this.isLocalIP(cleanIp) || isPrivateOrReservedIp(cleanIp)) {
       return {
         country: 'LOCAL',
         city: 'Local Network'
       }
     }
 
-    // Use ipapi.co free tier (no API key required for basic info)
+    // Use ipapi.co free tier with SSRF host allowlist & timeout
     try {
-      const response = await fetch(`https://ipapi.co/${ip}/json/`, {
+      const response = await safeFetch(`https://ipapi.co/${encodeURIComponent(cleanIp)}/json/`, {
+        allowedHosts: ['ipapi.co'],
+        timeoutMs: 5000,
         headers: {
           'User-Agent': 'dentistry-explained/1.0'
         }
@@ -134,7 +143,7 @@ export class GeoBlockingService {
    */
   private static async getCachedGeoInfo(ip: string): Promise<GeoInfo | undefined> {
     const key = `${this.CACHE_PREFIX}${ip}`
-    return await cacheManager.get<GeoInfo>(key)
+    return (await cacheManager.get<GeoInfo>(key)) ?? undefined
   }
 
   /**
