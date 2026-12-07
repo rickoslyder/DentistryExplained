@@ -1,31 +1,21 @@
+import { requireAdminAction } from '@/lib/primitives/auth-guard'
+import {
+  handleBoundaryError,
+  handleCorsPreflight,
+  readBoundedJson,
+} from '@/lib/primitives/api-boundary'
+import { buildConfiguredProxyFetchOptions, safeFetch } from '@/lib/primitives/http-safe'
 import { NextRequest, NextResponse } from 'next/server'
-import { auth } from '@clerk/nextjs/server'
-import { createServerSupabaseClient } from '@/lib/supabase-auth'
 
 export async function POST(request: NextRequest) {
+  const guard = await requireAdminAction('use_admin_ai')
+  if (!guard.ok) return guard.response
+
   try {
-    const { userId } = await auth()
-    
-    if (!userId) {
-      return new NextResponse('Unauthorized', { status: 401 })
-    }
-    
-    // Check if user is admin
-    const supabase = await createServerSupabaseClient()
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('role')
-      .eq('clerk_id', userId)
-      .single()
-    
-    if (!profile || profile.role !== 'admin') {
-      return new NextResponse('Forbidden', { status: 403 })
-    }
-    
-    const body = await request.json()
+    const body = await readBoundedJson<{ text?: string; model?: string }>(request)
     const { text, model } = body
     
-    if (!text) {
+    if (!text || typeof text !== 'string') {
       return new NextResponse('Text is required', { status: 400 })
     }
     
@@ -40,14 +30,19 @@ export async function POST(request: NextRequest) {
     let counted = false
     
     try {
-      const response = await fetch(`${process.env.LITELLM_PROXY_URL}/utils/token_counter`, {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${process.env.LITELLM_API_KEY}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(requestBody),
-      })
+      const proxyUrl = process.env.LITELLM_PROXY_URL || ''
+      const response = await safeFetch(
+        `${proxyUrl}/utils/token_counter`,
+        buildConfiguredProxyFetchOptions(proxyUrl, {
+          method: 'POST',
+          signal: request.signal,
+          headers: {
+            'Authorization': `Bearer ${process.env.LITELLM_API_KEY}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(requestBody),
+        })
+      )
       
       if (response.ok) {
         const data = await response.json()
@@ -82,11 +77,7 @@ export async function POST(request: NextRequest) {
       estimated: !counted,
     })
   } catch (error) {
-    console.error('Error counting tokens:', error)
-    return new NextResponse(
-      JSON.stringify({ error: 'Failed to count tokens' }),
-      { status: 500, headers: { 'Content-Type': 'application/json' } }
-    )
+    return handleBoundaryError(error, 'admin-ai-token-count')
   }
 }
 
@@ -115,14 +106,5 @@ function calculateTokenCosts(model: string, usage: any): {
 
 // Handle OPTIONS requests for CORS
 export async function OPTIONS(request: NextRequest) {
-  return new NextResponse(null, {
-    status: 200,
-    headers: {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-CSRF-Token, X-Requested-With, Clerk-Backend-API-URL, Clerk-Frontend-API-URL',
-      'Access-Control-Allow-Credentials': 'true',
-      'Access-Control-Max-Age': '86400',
-    }
-  })
+  return handleCorsPreflight(request, ["POST","OPTIONS"])
 }

@@ -1,31 +1,19 @@
+import { requireAdminAction } from '@/lib/primitives/auth-guard'
+import { handleCorsPreflight, readBoundedJson, handleBoundaryError } from '@/lib/primitives/api-boundary'
 import { NextRequest, NextResponse } from 'next/server'
-import { auth } from '@clerk/nextjs/server'
-import { createServerSupabaseClient } from '@/lib/supabase-auth'
 import { cacheManager, cacheInvalidator } from '@/lib/cache'
 import { ApiErrors } from '@/lib/api-errors'
 
 export async function POST(request: NextRequest) {
+  const _adminGuard = await requireAdminAction('manage_cache')
+  if (!_adminGuard.ok) return _adminGuard.response
+
   try {
-    const { userId } = await auth()
-    
-    if (!userId) {
-      return new NextResponse('Unauthorized', { status: 401 })
-    }
-    
-    const supabase = await createServerSupabaseClient()
-    
-    // Check if user is admin
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('role')
-      .eq('clerk_id', userId)
-      .single()
-    
-    if (!profile || profile.role !== 'admin') {
-      return new NextResponse('Forbidden', { status: 403 })
-    }
-    
-    const body = await request.json()
+    const body = await readBoundedJson<{
+      provider?: string
+      tags?: string[]
+      pattern?: string
+    }>(request)
     const { provider, tags, pattern } = body
     
     let result
@@ -66,21 +54,11 @@ export async function POST(request: NextRequest) {
       })
     }
   } catch (error) {
-    console.error('Error clearing cache:', error)
-    return ApiErrors.internalError('cache-clear', error)
+    return handleBoundaryError(error, 'cache-clear')
   }
 }
 
 // Handle OPTIONS requests for CORS
 export async function OPTIONS(request: NextRequest) {
-  return new NextResponse(null, {
-    status: 200,
-    headers: {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-      'Access-Control-Allow-Credentials': 'true',
-      'Access-Control-Max-Age': '86400',
-    }
-  })
+  return handleCorsPreflight(request, ["POST","OPTIONS"])
 }

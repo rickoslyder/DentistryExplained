@@ -1,6 +1,6 @@
+import { requireAdminAction } from '@/lib/primitives/auth-guard'
+import { handleCorsPreflight, readBoundedJson, handleBoundaryError } from '@/lib/primitives/api-boundary'
 import { NextRequest, NextResponse } from 'next/server'
-import { auth } from '@clerk/nextjs/server'
-import { createServerSupabaseClient } from '@/lib/supabase-auth'
 import { z } from 'zod'
 import { logActivity, formatResourceName } from '@/lib/activity-logger'
 
@@ -14,24 +14,11 @@ const createCategorySchema = z.object({
 
 // GET /api/admin/categories - Get all categories
 export async function GET(request: NextRequest) {
-  try {
-    const { userId } = await auth()
-    if (!userId) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
+  const _adminGuard = await requireAdminAction('manage_articles')
+  if (!_adminGuard.ok) return _adminGuard.response
 
-    const supabase = await createServerSupabaseClient()
-    
-    // Check admin access
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('role, id')
-      .eq('clerk_id', userId)
-      .single()
-    
-    if (!profile || !['admin', 'editor'].includes(profile.role || '')) {
-      return NextResponse.json({ error: 'Access denied' }, { status: 403 })
-    }
+  try {
+    const supabase = _adminGuard.supabase
 
     // Get categories
     const { data: categories, error } = await supabase
@@ -58,37 +45,20 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.json({ categories: categoriesWithCount })
   } catch (error) {
-    console.error('Get categories error:', error)
-    return NextResponse.json(
-      { error: 'Internal server error' },
-      { status: 500 }
-    )
+    return handleBoundaryError(error, 'admin-categories-get')
   }
 }
 
 // POST /api/admin/categories - Create category
 export async function POST(request: NextRequest) {
-  try {
-    const { userId } = await auth()
-    if (!userId) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
+  const _adminGuard = await requireAdminAction('manage_articles')
+  if (!_adminGuard.ok) return _adminGuard.response
 
-    const supabase = await createServerSupabaseClient()
-    
-    // Check admin access
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('role, id')
-      .eq('clerk_id', userId)
-      .single()
-    
-    if (!profile || !['admin', 'editor'].includes(profile.role || '')) {
-      return NextResponse.json({ error: 'Access denied' }, { status: 403 })
-    }
+  try {
+    const supabase = _adminGuard.supabase
 
     // Parse and validate request body
-    const body = await request.json()
+    const body = await readBoundedJson(request)
     const validatedData = createCategorySchema.parse(body)
 
     // Check if slug already exists
@@ -129,7 +99,7 @@ export async function POST(request: NextRequest) {
 
     // Log the creation
     await logActivity({
-      userId: profile.id,
+      userId: _adminGuard.profileId,
       action: 'create',
       resourceType: 'category',
       resourceId: category.id,
@@ -143,31 +113,11 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({ category })
   } catch (error) {
-    if (error instanceof z.ZodError) {
-      return NextResponse.json(
-        { error: 'Validation error', details: error.errors },
-        { status: 400 }
-      )
-    }
-    
-    console.error('Create category error:', error)
-    return NextResponse.json(
-      { error: 'Internal server error' },
-      { status: 500 }
-    )
+    return handleBoundaryError(error, 'admin-categories-post')
   }
 }
 
 // Handle OPTIONS requests for CORS
 export async function OPTIONS(request: NextRequest) {
-  return new NextResponse(null, {
-    status: 200,
-    headers: {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-CSRF-Token, X-Requested-With, Clerk-Backend-API-URL, Clerk-Frontend-API-URL',
-      'Access-Control-Allow-Credentials': 'true',
-      'Access-Control-Max-Age': '86400',
-    }
-  })
+  return handleCorsPreflight(request, ["GET","POST","OPTIONS"])
 }

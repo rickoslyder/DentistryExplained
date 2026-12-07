@@ -24,6 +24,7 @@ import { format } from 'date-fns'
 import { AlertCircle, RefreshCw, Search, Filter, Activity } from 'lucide-react'
 import { useToast } from '@/hooks/use-toast'
 import { supabase } from '@/lib/supabase'
+import { buildSafePostgrestIlikeOr } from '@/lib/primitives/sanitize'
 
 interface ActivityLog {
   id: string
@@ -70,7 +71,7 @@ export function ActivityLogsMonitor() {
           schema: 'public',
           table: 'activity_logs'
         },
-        (payload) => {
+        (payload: any) => {
           // Fetch the new log with user info
           fetchSingleLog(payload.new.id)
         }
@@ -134,7 +135,10 @@ export function ActivityLogsMonitor() {
       }
 
       if (searchQuery) {
-        query = query.or(`resource_name.ilike.%${searchQuery}%,ip_address.ilike.%${searchQuery}%`)
+        const safeOr = buildSafePostgrestIlikeOr(['resource_name', 'ip_address'], searchQuery)
+        if (safeOr) {
+          query = query.or(safeOr)
+        }
       }
 
       const { data, error } = await query

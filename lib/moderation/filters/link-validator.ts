@@ -303,7 +303,7 @@ export class LinkValidator {
   }
 
   /**
-   * Check URL accessibility (optional)
+   * Check URL accessibility (SSRF-hardened with DNS/IP & redirect hop validation)
    */
   static async checkAccessibility(url: string): Promise<{
     accessible: boolean
@@ -311,10 +311,10 @@ export class LinkValidator {
     error?: string
   }> {
     try {
-      const response = await fetch(url, {
+      const { safeFetch } = await import('@/lib/primitives/http-safe')
+      const response = await safeFetch(url, {
         method: 'HEAD',
-        redirect: 'follow',
-        signal: AbortSignal.timeout(5000) // 5 second timeout
+        timeoutMs: 5000,
       })
 
       return {
@@ -324,7 +324,7 @@ export class LinkValidator {
     } catch (error) {
       return {
         accessible: false,
-        error: error.message
+        error: error instanceof Error ? error.message : 'Accessibility check failed'
       }
     }
   }

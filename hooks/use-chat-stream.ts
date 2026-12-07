@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useCallback, useRef } from 'react'
+import { useState, useCallback, useRef, useEffect } from 'react'
 import { useUser } from '@clerk/nextjs'
 import { toast } from 'sonner'
 import { analytics } from '@/lib/analytics-enhanced'
@@ -31,6 +31,14 @@ export function useChatStream(options: UseChatStreamOptions = {}) {
   const [isLoading, setIsLoading] = useState(false)
   const [sessionId, setSessionId] = useState<string | null>(null)
   const abortControllerRef = useRef<AbortController | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort()
+      }
+    }
+  }, [])
 
   const sendMessage = useCallback(async (content: string, useStreaming = true) => {
     if (!content.trim() || isLoading) return
@@ -105,43 +113,62 @@ export function useChatStream(options: UseChatStreamOptions = {}) {
         const reader = response.body.getReader()
         const decoder = new TextDecoder()
         let accumulatedContent = ''
+        let completedNormally = false
 
-        // Get session ID from headers if available
+        // Get session ID from headers if available (avoid stale React closure for first message save)
         const newSessionId = response.headers.get('X-Session-Id')
+        const activeSessionId = newSessionId || sessionId
         if (newSessionId) {
           setSessionId(newSessionId)
         }
 
         const startTime = Date.now()
-        
-        while (true) {
-          const { done, value } = await reader.read()
-          
-          if (done) break
-          
-          const text = decoder.decode(value, { stream: true })
-          accumulatedContent += text
-          
-          // Update the assistant message content
-          setMessages(prev => 
-            prev.map(msg => 
-              msg.id === assistantMessageId 
-                ? { ...msg, content: accumulatedContent }
-                : msg
+
+        try {
+          while (true) {
+            if (abortControllerRef.current?.signal.aborted) {
+              throw Object.assign(new Error('Stream aborted'), { name: 'AbortError' })
+            }
+            const { done, value } = await reader.read()
+
+            if (done) {
+              completedNormally = true
+              break
+            }
+
+            const text = decoder.decode(value, { stream: true })
+            accumulatedContent += text
+
+            // Update the assistant message content
+            setMessages(prev =>
+              prev.map(msg =>
+                msg.id === assistantMessageId
+                  ? { ...msg, content: accumulatedContent }
+                  : msg
+              )
             )
-          )
+          }
+        } finally {
+          if (!completedNormally) {
+            await reader.cancel().catch(() => {})
+          }
+          try {
+            reader.releaseLock()
+          } catch {
+            // Lock already released
+          }
         }
-        
+
         // Track successful response
         analytics.track('chat_response_received', {
           response_time_ms: Date.now() - startTime,
           response_length: accumulatedContent.length,
-          session_id: sessionId || newSessionId,
+          session_id: activeSessionId,
           streaming: true,
         })
-        
-        // Save the assistant message to the database after streaming completes
-        if (sessionId && accumulatedContent) {
+
+        // Save the assistant message to the database after streaming completes (using activeSessionId!)
+        if (activeSessionId && accumulatedContent) {
           try {
             await fetch('/api/chat/messages', {
               method: 'POST',
@@ -149,7 +176,7 @@ export function useChatStream(options: UseChatStreamOptions = {}) {
                 'Content-Type': 'application/json',
               },
               body: JSON.stringify({
-                sessionId,
+                sessionId: activeSessionId,
                 content: accumulatedContent,
                 role: 'assistant',
               }),
@@ -197,8 +224,9 @@ export function useChatStream(options: UseChatStreamOptions = {}) {
     } catch (error) {
       // Remove the empty assistant message on error
       setMessages(prev => prev.filter(msg => msg.id !== assistantMessageId))
+      const err = error instanceof Error ? error : new Error(String(error))
       
-      if (error.name === 'AbortError') {
+      if (err.name === 'AbortError') {
         console.log('Chat request was cancelled')
         analytics.track('chat_request_cancelled', {
           session_id: sessionId,
@@ -206,12 +234,12 @@ export function useChatStream(options: UseChatStreamOptions = {}) {
       } else {
         console.error('Chat error:', error)
         toast.error('Failed to send message. Please try again.')
-        options.onError?.(error as Error)
+        options.onError?.(err)
         
         // Track chat error
         analytics.track('chat_error', {
-          error_message: error.message || 'Unknown error',
-          error_type: error.name || 'UnknownError',
+          error_message: err.message || 'Unknown error',
+          error_type: err.name || 'UnknownError',
           session_id: sessionId,
         })
       }

@@ -19,7 +19,17 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 
-const resources = [
+interface ResourceItem {
+  title: string
+  description: string
+  href: string
+  icon: typeof AlertTriangle
+  badge?: string
+  badgeColor?: "default" | "secondary" | "destructive" | "outline"
+  external?: boolean
+}
+
+const resources: Array<{ category: string; items: ResourceItem[] }> = [
   {
     category: "Emergency & Urgent Care",
     items: [

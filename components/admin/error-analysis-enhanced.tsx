@@ -194,7 +194,7 @@ export function ErrorAnalysisEnhanced() {
         last_occurrence: data.last_occurrence,
         samples: data.samples,
         affected_users: data.users.size,
-        affected_pages: Array.from(data.pages).slice(0, 5),
+        affected_pages: Array.from(data.pages as Set<string>).slice(0, 5),
       }
     }).sort((a, b) => b.count - a.count)
   }

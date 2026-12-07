@@ -1,3 +1,5 @@
+'use client'
+
 import { smartTemplates } from './mdx-smart-templates'
 
 export interface AISuggestion {
@@ -248,7 +250,7 @@ function getContentEnhancements(content: string): AISuggestion[] {
   })
   
   // Check for disclaimer needs
-  const needsDisclaimer = contentLower => 
+  const needsDisclaimer = (contentLower: string) => 
     (contentLower.includes('treatment') || contentLower.includes('procedure')) &&
     !contentLower.includes('disclaimer') &&
     !contentLower.includes('consult your dentist')

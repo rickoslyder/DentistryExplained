@@ -44,6 +44,7 @@ export interface SiteSettings {
       enabled: boolean
       windowMs?: number
       maxRequests?: number
+      rules?: any[]
     }
     ddosProtection?: {
       enabled: boolean
@@ -65,10 +66,14 @@ export interface SiteSettings {
         enabled: boolean
         origins?: string[]
         credentials?: boolean
+        methods?: string[]
+        headers?: string[]
+        maxAge?: number
       }
       headers?: Record<string, string>
     }
   }
+  moderation?: Record<string, any>
 }
 
 // Default settings

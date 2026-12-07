@@ -347,7 +347,7 @@ export default function MDXEditorAdvanced({
         ref={textareaRef}
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        onSelectionChange={(e) => setCursorPosition(e.currentTarget.selectionStart)}
+        onSelect={(e) => setCursorPosition(e.currentTarget.selectionStart)}
         className="flex-1 rounded-none border-0 p-4 font-mono text-sm resize-none focus-visible:ring-0"
         placeholder={placeholder}
       />

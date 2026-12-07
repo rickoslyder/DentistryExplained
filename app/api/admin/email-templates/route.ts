@@ -1,3 +1,5 @@
+import { requireAdminAction } from '@/lib/primitives/auth-guard'
+import { handleCorsPreflight, readBoundedJson, handleBoundaryError } from '@/lib/primitives/api-boundary'
 import { NextRequest, NextResponse } from 'next/server'
 import { createServerSupabaseClient } from '@/lib/supabase-auth'
 import { ApiErrors, getRequestId } from '@/lib/api-errors'
@@ -32,6 +34,9 @@ const emailTemplateSchema = z.object({
 
 // GET - List all email templates
 const getTemplatesHandler = withAuth(async (request: NextRequest, context) => {
+  const _adminGuard = await requireAdminAction('manage_email_templates')
+  if (!_adminGuard.ok) return _adminGuard.response
+
   const requestId = getRequestId(request)
   
   try {
@@ -73,6 +78,9 @@ const getTemplatesHandler = withAuth(async (request: NextRequest, context) => {
 
 // POST - Create new email template
 const createTemplateHandler = withAuth(async (request: NextRequest, context) => {
+  const _adminGuard = await requireAdminAction('manage_email_templates')
+  if (!_adminGuard.ok) return _adminGuard.response
+
   const requestId = getRequestId(request)
   
   try {
@@ -83,7 +91,7 @@ const createTemplateHandler = withAuth(async (request: NextRequest, context) => 
       return ApiErrors.forbidden('Admin access required', requestId)
     }
     
-    const body = await request.json()
+    const body = await readBoundedJson(request)
     const validatedData = emailTemplateSchema.parse(body)
     
     const { data, error } = await supabase
@@ -102,10 +110,7 @@ const createTemplateHandler = withAuth(async (request: NextRequest, context) => 
     
     return NextResponse.json({ template: data }, { status: 201 })
   } catch (error) {
-    if (error instanceof z.ZodError) {
-      return ApiErrors.validation(error, 'create_template', requestId)
-    }
-    return ApiErrors.internal(error, 'create_template', requestId)
+    return handleBoundaryError(error, 'create_template', requestId)
   }
 }, { requireRole: 'admin' })
 
@@ -114,14 +119,5 @@ export const POST = createTemplateHandler
 
 // Handle OPTIONS requests for CORS
 export async function OPTIONS(request: NextRequest) {
-  return new NextResponse(null, {
-    status: 200,
-    headers: {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-CSRF-Token, X-Requested-With, Clerk-Backend-API-URL, Clerk-Frontend-API-URL',
-      'Access-Control-Allow-Credentials': 'true',
-      'Access-Control-Max-Age': '86400',
-    }
-  })
+  return handleCorsPreflight(request, ["GET","POST","OPTIONS"])
 }

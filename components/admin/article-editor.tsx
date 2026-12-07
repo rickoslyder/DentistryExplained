@@ -4,7 +4,7 @@ import { useState, useCallback } from 'react'
 import { useRouter } from 'next/navigation'
 import { useUser } from '@clerk/nextjs'
 import { useCSRFContext } from '@/components/providers/csrf-provider'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -1232,7 +1232,7 @@ Start writing your article content here...`,
       </div>
       
       {/* Quick Preview - only show for basic editor */}
-      {showPreview && !useAdvancedEditor && (
+      {showPreview && editorMode !== 'advanced' && (
         <Card>
           <CardHeader>
             <CardTitle>Quick Preview</CardTitle>
@@ -1402,7 +1402,7 @@ Start writing your article content here...`,
         onOpenChange={setShowProgressModal}
         topic={formData.title}
         stages={researchStages}
-        error={researchError}
+        error={researchError ?? undefined}
       />
       
       {/* Tag Generation Dialog */}

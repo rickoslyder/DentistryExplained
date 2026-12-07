@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import { useUser } from '@clerk/nextjs'
+import { isAdminPortalRole, normalizeRole } from '@/lib/state/rbac'
 
 export function useIsAdmin() {
   const { user, isLoaded } = useUser()
@@ -9,41 +10,65 @@ export function useIsAdmin() {
   const [isLoading, setIsLoading] = useState(true)
 
   useEffect(() => {
+    const controller = new AbortController()
+    let active = true
+
     async function checkAdminStatus() {
       if (!isLoaded || !user) {
-        setIsAdmin(false)
-        setIsLoading(false)
+        if (active) {
+          setIsAdmin(false)
+          setIsLoading(false)
+        }
         return
       }
 
       try {
-        // Check user's public metadata first (faster)
-        const userType = user.publicMetadata?.userType
-        const userRole = user.publicMetadata?.role
-        
-        if (userType === 'professional' && (userRole === 'admin' || userRole === 'editor')) {
-          setIsAdmin(true)
-          setIsLoading(false)
+        const userType = typeof user.publicMetadata?.userType === 'string'
+          ? user.publicMetadata.userType
+          : undefined
+        const userRole = typeof user.publicMetadata?.role === 'string'
+          ? user.publicMetadata.role
+          : undefined
+
+        const canonicalRole = normalizeRole(userRole, userType)
+        if (isAdminPortalRole(canonicalRole)) {
+          if (active) {
+            setIsAdmin(true)
+            setIsLoading(false)
+          }
           return
         }
 
-        // If not in metadata, check database
-        const response = await fetch('/api/admin/check')
+        const response = await fetch('/api/admin/check', {
+          signal: controller.signal,
+        })
+        if (!active || controller.signal.aborted) return
+
         if (response.ok) {
           const data = await response.json()
-          setIsAdmin(data.isAdmin === true)
-        } else {
+          if (active && !controller.signal.aborted) {
+            setIsAdmin(data.isAdmin === true)
+          }
+        } else if (active) {
           setIsAdmin(false)
         }
       } catch (error) {
-        console.error('Error checking admin status:', error)
-        setIsAdmin(false)
+        if (error instanceof Error && error.name === 'AbortError') return
+        if (active) {
+          setIsAdmin(false)
+        }
       } finally {
-        setIsLoading(false)
+        if (active) {
+          setIsLoading(false)
+        }
       }
     }
 
-    checkAdminStatus()
+    void checkAdminStatus()
+    return () => {
+      active = false
+      controller.abort()
+    }
   }, [user, isLoaded])
 
   return { isAdmin, isLoading }

@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { safeFetch } from '@/lib/primitives/http-safe';
 
 /**
  * Server-side analytics tracking using GA4 Measurement Protocol
@@ -182,8 +183,9 @@ class ServerAnalytics {
 
       // Send each event (GA4 doesn't support true batching yet)
       const promises = eventsToSend.map(async (payload) => {
-        const response = await fetch(url, {
+        const response = await safeFetch(url, {
           method: 'POST',
+          allowedHosts: ['www.google-analytics.com'],
           headers: {
             'Content-Type': 'application/json',
           },

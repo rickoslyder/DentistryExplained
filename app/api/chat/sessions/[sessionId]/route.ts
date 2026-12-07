@@ -4,8 +4,9 @@ import { createRouteSupabaseClient, getCurrentUserProfile } from '@/lib/supabase
 
 export async function DELETE(
   request: NextRequest,
-  { params }: { params: { sessionId: string } }
+  _routeContext: { params: Promise<{ sessionId: string }> }
 ) {
+  const params = await _routeContext.params
   try {
     const { userId } = await auth()
     if (!userId) {

@@ -1,32 +1,28 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { auth } from '@clerk/nextjs/server'
 import { UserReputation } from '@/lib/moderation'
+import { requireAdminAction } from '@/lib/primitives/auth-guard'
+import { handleBoundaryError, handleCorsPreflight } from '@/lib/primitives/api-boundary'
 
 export async function GET(request: NextRequest) {
   try {
-    // Check authentication
-    const { userId } = await auth()
-    if (!userId) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
-
-    // TODO: Check if user has admin/moderator permissions
+    const guard = await requireAdminAction('moderate_comments')
+    if (!guard.ok) return guard.response
 
     const searchParams = request.nextUrl.searchParams
     const timeframe = searchParams.get('timeframe') || 'all'
-    const limit = parseInt(searchParams.get('limit') || '10')
+    const limit = Math.min(100, Math.max(1, parseInt(searchParams.get('limit') || '10', 10) || 10))
 
     const result = await UserReputation.getLeaderboard({
       limit,
-      timeframe: timeframe as any
+      timeframe: timeframe as any,
     })
 
     return NextResponse.json(result)
   } catch (error) {
-    console.error('Failed to get leaderboard:', error)
-    return NextResponse.json(
-      { error: 'Failed to get leaderboard' },
-      { status: 500 }
-    )
+    return handleBoundaryError(error, 'admin-moderation-leaderboard')
   }
+}
+
+export async function OPTIONS(request: NextRequest) {
+  return handleCorsPreflight(request, ['GET', 'OPTIONS'])
 }

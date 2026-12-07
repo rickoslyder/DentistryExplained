@@ -187,7 +187,18 @@ export function Header() {
     }
   ]
 
-  const resourceCategories = [
+  const resourceCategories: Array<{
+    title: string
+    items: Array<{
+      title: string
+      description: string
+      href: string
+      icon: typeof AlertCircle
+      urgent?: boolean
+      external?: boolean
+      isPro?: boolean
+    }>
+  }> = [
     {
       title: "Emergency & Urgent Care",
       items: [

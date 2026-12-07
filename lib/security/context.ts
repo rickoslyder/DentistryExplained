@@ -6,6 +6,7 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { SecurityContext, GeoInfo, SecurityFlag } from './types'
+export type { SecurityContext } from './types'
 import { headers } from 'next/headers'
 
 // Create async local storage for security context
@@ -97,7 +98,7 @@ export class SecurityContextManager {
   /**
    * Extract IP address from headers
    */
-  private static extractIP(headers: Headers | ReadonlyHeaders): string {
+  private static extractIP(headers: Headers | { get(name: string): string | null }): string {
     // Check various headers for IP address
     const forwardedFor = headers.get('x-forwarded-for')
     if (forwardedFor) {
@@ -121,7 +122,7 @@ export class SecurityContextManager {
   /**
    * Extract geo information from Cloudflare headers
    */
-  static extractGeoInfo(headers: Headers | ReadonlyHeaders): GeoInfo | undefined {
+  static extractGeoInfo(headers: Headers | { get(name: string): string | null }): GeoInfo | undefined {
     const country = headers.get('cf-ipcountry')
     const city = headers.get('cf-ipcity')
     const region = headers.get('cf-ipregion')

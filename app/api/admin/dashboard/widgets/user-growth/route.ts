@@ -1,84 +1,80 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createServerSupabaseClient } from '@/lib/supabase-auth'
-import { format, subDays, startOfMonth, subMonths } from 'date-fns'
+import { format, subDays } from 'date-fns'
+import { requireAdminAction } from '@/lib/primitives/auth-guard'
+import { handleBoundaryError, handleCorsPreflight } from '@/lib/primitives/api-boundary'
 
 export async function GET(request: NextRequest) {
   try {
-    const supabase = await createServerSupabaseClient()
-    
-    // Check if user is admin
-    const { data: { user } } = await supabase.auth.getUser()
-    if (!user) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
+    const guard = await requireAdminAction('read_dashboard')
+    if (!guard.ok) return guard.response
 
-    const searchParams = request.nextUrl.searchParams
-    const timeframe = searchParams.get('timeframe') || 'daily'
+    const timeframe = request.nextUrl.searchParams.get('timeframe') || 'daily'
 
-    // Use optimized function for daily stats
     if (timeframe === 'daily') {
-      const { data: growthData, error } = await supabase
+      const { data: growthData, error } = await guard.supabase
         .rpc('get_user_growth_stats', { days: 30 })
         .single()
 
-      if (error) {
-        console.error('Error fetching user growth:', error)
-        return fetchGrowthManually(supabase, timeframe)
+      if (error || !growthData) {
+        return fetchGrowthManually(guard.supabase, timeframe)
       }
 
-      // Transform the data for the chart
-      const chartData = growthData.daily.map((day: any) => ({
+      const g = growthData as any
+      const chartData = (g.daily || []).map((day: any) => ({
         date: format(new Date(day.date), 'MMM d'),
         fullDate: day.date,
         patients: day.patients,
         professionals: day.professionals,
-        total: day.total
+        total: day.total,
       }))
 
       return NextResponse.json({
         chartData,
         summary: {
-          totalUsers: growthData.summary.total_users,
-          totalPatients: growthData.summary.total_patients,
-          totalProfessionals: growthData.summary.total_professionals,
-          avgDailyGrowth: growthData.summary.avg_daily_patients + growthData.summary.avg_daily_professionals,
-          patientPercentage: growthData.summary.total_users > 0 
-            ? ((growthData.summary.total_patients / growthData.summary.total_users) * 100).toFixed(1)
-            : '0',
-          professionalPercentage: growthData.summary.total_users > 0
-            ? ((growthData.summary.total_professionals / growthData.summary.total_users) * 100).toFixed(1)
-            : '0'
-        }
+          totalUsers: g.summary.total_users,
+          totalPatients: g.summary.total_patients,
+          totalProfessionals: g.summary.total_professionals,
+          avgDailyGrowth: g.summary.avg_daily_patients + g.summary.avg_daily_professionals,
+          patientPercentage:
+            g.summary.total_users > 0
+              ? ((g.summary.total_patients / g.summary.total_users) * 100).toFixed(1)
+              : '0',
+          professionalPercentage:
+            g.summary.total_users > 0
+              ? ((g.summary.total_professionals / g.summary.total_users) * 100).toFixed(1)
+              : '0',
+        },
       })
     }
 
-    // For weekly and monthly, we'll use aggregated queries
     if (timeframe === 'weekly' || timeframe === 'monthly') {
       const interval = timeframe === 'weekly' ? '7 days' : '1 month'
-      const periods = timeframe === 'weekly' ? 12 : 12
-      
-      const { data: aggregatedData, error } = await supabase.rpc('get_user_growth_by_period', {
+      const periods = 12
+
+      const { data: aggregatedData, error } = await guard.supabase.rpc('get_user_growth_by_period', {
         period_interval: interval,
-        num_periods: periods
+        num_periods: periods,
       })
 
       if (error || !aggregatedData) {
-        return fetchGrowthManually(supabase, timeframe)
+        return fetchGrowthManually(guard.supabase, timeframe)
       }
 
-      const chartData = aggregatedData.map((period: any) => ({
-        date: timeframe === 'weekly' 
-          ? `Week of ${format(new Date(period.period_start), 'MMM d')}`
-          : format(new Date(period.period_start), 'MMM yyyy'),
+      const rows = aggregatedData as any[]
+      const chartData = rows.map((period: any) => ({
+        date:
+          timeframe === 'weekly'
+            ? `Week of ${format(new Date(period.period_start), 'MMM d')}`
+            : format(new Date(period.period_start), 'MMM yyyy'),
         fullDate: period.period_start,
         patients: period.patients,
         professionals: period.professionals,
-        total: period.total
+        total: period.total,
       }))
 
-      const totalUsers = aggregatedData.reduce((sum: number, p: any) => sum + p.total, 0)
-      const totalPatients = aggregatedData.reduce((sum: number, p: any) => sum + p.patients, 0)
-      const totalProfessionals = aggregatedData.reduce((sum: number, p: any) => sum + p.professionals, 0)
+      const totalUsers = rows.reduce((sum: number, p: any) => sum + p.total, 0)
+      const totalPatients = rows.reduce((sum: number, p: any) => sum + p.patients, 0)
+      const totalProfessionals = rows.reduce((sum: number, p: any) => sum + p.professionals, 0)
 
       return NextResponse.json({
         chartData,
@@ -88,31 +84,35 @@ export async function GET(request: NextRequest) {
           totalProfessionals,
           avgGrowth: totalUsers / periods,
           patientPercentage: totalUsers > 0 ? ((totalPatients / totalUsers) * 100).toFixed(1) : '0',
-          professionalPercentage: totalUsers > 0 ? ((totalProfessionals / totalUsers) * 100).toFixed(1) : '0'
-        }
+          professionalPercentage:
+            totalUsers > 0 ? ((totalProfessionals / totalUsers) * 100).toFixed(1) : '0',
+        },
       })
     }
 
     return NextResponse.json({ error: 'Invalid timeframe' }, { status: 400 })
   } catch (error) {
-    console.error('User growth error:', error)
-    return NextResponse.json(
-      { error: 'Failed to fetch user growth data' },
-      { status: 500 }
-    )
+    return handleBoundaryError(error, 'admin-user-growth')
   }
 }
 
-// Fallback function if RPC doesn't exist
 async function fetchGrowthManually(supabase: any, timeframe: string) {
-  const chartData = []
-  const periods = timeframe === 'daily' ? 30 : timeframe === 'weekly' ? 12 : 12
+  const chartData: Array<{
+    date: string
+    fullDate: string
+    patients: number
+    professionals: number
+    total: number
+  }> = []
+  const periods = timeframe === 'daily' ? 30 : 12
 
   if (timeframe === 'daily') {
     for (let i = periods - 1; i >= 0; i--) {
-      const date = subDays(new Date(), i)
-      const startOfDay = new Date(date.setHours(0, 0, 0, 0))
-      const endOfDay = new Date(date.setHours(23, 59, 59, 999))
+      const baseDate = subDays(new Date(), i)
+      const startOfDay = new Date(baseDate)
+      startOfDay.setHours(0, 0, 0, 0)
+      const endOfDay = new Date(baseDate)
+      endOfDay.setHours(23, 59, 59, 999)
 
       const { data } = await supabase
         .from('profiles')
@@ -120,15 +120,15 @@ async function fetchGrowthManually(supabase: any, timeframe: string) {
         .gte('created_at', startOfDay.toISOString())
         .lt('created_at', endOfDay.toISOString())
 
-      const patients = data?.filter(u => u.user_type === 'patient').length || 0
-      const professionals = data?.filter(u => u.user_type === 'professional').length || 0
+      const patients = (data || []).filter((u: any) => u.user_type === 'patient').length
+      const professionals = (data || []).filter((u: any) => u.user_type === 'professional').length
 
       chartData.push({
-        date: format(date, 'MMM d'),
-        fullDate: format(date, 'yyyy-MM-dd'),
+        date: format(baseDate, 'MMM d'),
+        fullDate: format(baseDate, 'yyyy-MM-dd'),
         patients,
         professionals,
-        total: patients + professionals
+        total: patients + professionals,
       })
     }
   }
@@ -141,7 +141,11 @@ async function fetchGrowthManually(supabase: any, timeframe: string) {
       totalProfessionals: chartData.reduce((sum, d) => sum + d.professionals, 0),
       avgDailyGrowth: chartData.reduce((sum, d) => sum + d.total, 0) / periods,
       patientPercentage: '0',
-      professionalPercentage: '0'
-    }
+      professionalPercentage: '0',
+    },
   })
+}
+
+export async function OPTIONS(request: NextRequest) {
+  return handleCorsPreflight(request, ['GET', 'OPTIONS'])
 }

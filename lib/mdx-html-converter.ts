@@ -8,6 +8,7 @@ import rehypeParse from 'rehype-parse'
 import rehypeRemark from 'rehype-remark'
 import remarkStringify from 'remark-stringify'
 import remarkFrontmatter from 'remark-frontmatter'
+import DOMPurify from 'isomorphic-dompurify'
 
 // List of MDX components we want to preserve
 const MDX_COMPONENTS = [
@@ -88,6 +89,15 @@ export async function convertMdxToHtml(mdx: string): Promise<string> {
         new RegExp(`<${component}([^>]*?)>([\\s\\S]*?)</${component}>`, 'g'),
         `<mdx-${component.toLowerCase()}$1>$2</mdx-${component.toLowerCase()}>`
       )
+    })
+
+    // Sanitize rehype-raw output strictly while allowing known <mdx-*> custom elements
+    const allowedMdxTags = MDX_COMPONENTS.map((c) => `mdx-${c.toLowerCase()}`)
+    html = DOMPurify.sanitize(html, {
+      ADD_TAGS: allowedMdxTags,
+      FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed', 'svg', 'math', 'form', 'input', 'textarea', 'select', 'button', 'link', 'meta', 'base'],
+      FORBID_ATTR: ['onerror', 'onload', 'onclick', 'onmouseover', 'onfocus', 'formaction', 'srcdoc'],
+      ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto):|\/(?![/\\])|#)/i,
     })
 
     return html

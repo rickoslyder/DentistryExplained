@@ -1,73 +1,62 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createServerSupabaseClient } from '@/lib/supabase-auth'
 import { ApiErrors, getRequestId } from '@/lib/api-errors'
-import { withAuth, withRateLimit, compose } from '@/lib/api-middleware'
+import { withRateLimit, compose } from '@/lib/api-middleware'
+import { requireAdminAction } from '@/lib/primitives/auth-guard'
+import { handleBoundaryError, handleCorsPreflight } from '@/lib/primitives/api-boundary'
 
 const getContentStatusHandler = compose(
-  withRateLimit(60000, 100),
-  withAuth
-)(async (request: NextRequest, context) => {
+  withRateLimit(60000, 100)
+)(async (request: NextRequest) => {
   const requestId = getRequestId(request)
-  
+
   try {
-    const supabase = context.supabase!
-    
-    // Get article counts by status
-    const { data: articles, error } = await supabase
+    const guard = await requireAdminAction('read_dashboard', requestId)
+    if (!guard.ok) return guard.response
+
+    const { data: articles, error } = await guard.supabase
       .from('articles')
       .select('status')
-    
+
     if (error) {
       return ApiErrors.fromDatabaseError(error, 'get_content_status', requestId)
     }
-    
-    // Count articles by status
-    const statusCounts = {
+
+    const statusCounts: Record<string, number> = {
       published: 0,
       draft: 0,
+      in_review: 0,
       scheduled: 0,
       archived: 0,
     }
-    
-    articles?.forEach(article => {
-      if (article.status in statusCounts) {
-        statusCounts[article.status as keyof typeof statusCounts]++
+
+    articles?.forEach((article) => {
+      if (Object.prototype.hasOwnProperty.call(statusCounts, article.status)) {
+        statusCounts[article.status]++
       }
     })
-    
-    // Check for scheduled articles
-    const { data: scheduledArticles } = await supabase
+
+    const { data: scheduledArticles } = await guard.supabase
       .from('scheduled_articles')
       .select('id')
       .eq('status', 'pending')
-    
+
     if (scheduledArticles && scheduledArticles.length > 0) {
       statusCounts.scheduled = scheduledArticles.length
     }
-    
+
     const total = Object.values(statusCounts).reduce((sum, count) => sum + count, 0)
-    
+
     return NextResponse.json({
       statusCounts,
       total,
     })
   } catch (error) {
-    return ApiErrors.internal(error, 'get_content_status', requestId)
+    return handleBoundaryError(error, 'get_content_status', requestId)
   }
 })
 
 export const GET = getContentStatusHandler
 
-// Handle OPTIONS requests for CORS
 export async function OPTIONS(request: NextRequest) {
-  return new NextResponse(null, {
-    status: 200,
-    headers: {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-CSRF-Token, X-Requested-With, Clerk-Backend-API-URL, Clerk-Frontend-API-URL',
-      'Access-Control-Allow-Credentials': 'true',
-      'Access-Control-Max-Age': '86400',
-    }
-  })
+  return handleCorsPreflight(request, ['GET', 'OPTIONS'])
 }

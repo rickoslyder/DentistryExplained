@@ -1,51 +1,54 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { auth } from '@clerk/nextjs/server'
-import { ReviewQueue } from '@/lib/moderation'
 import { z } from 'zod'
+import { ReviewQueue } from '@/lib/moderation'
+import { requireAdminAction } from '@/lib/primitives/auth-guard'
+import {
+  handleBoundaryError,
+  handleCorsPreflight,
+  readBoundedJson,
+} from '@/lib/primitives/api-boundary'
 
 const reviewSchema = z.object({
   decision: z.enum(['approve', 'reject', 'edit', 'warn', 'ban', 'shadowban']),
-  notes: z.string().optional()
+  notes: z.string().max(1000).optional(),
 })
 
 export async function POST(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    // Check authentication
-    const { userId } = await auth()
-    if (!userId) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
+    const guard = await requireAdminAction('moderate_comments')
+    if (!guard.ok) return guard.response
 
-    // TODO: Check if user has admin/moderator permissions
+    const body = await readBoundedJson(request)
+    const { decision, notes } = reviewSchema.parse(body)
+    const { id } = await Promise.resolve(params)
 
-    const body = await request.json()
-    const validation = reviewSchema.safeParse(body)
-
-    if (!validation.success) {
+    // Only full admins may issue account bans / shadowbans
+    if ((decision === 'ban' || decision === 'shadowban') && guard.role !== 'admin') {
       return NextResponse.json(
-        { error: 'Invalid request', details: validation.error.errors },
-        { status: 400 }
+        { error: 'Admin role required for account ban actions' },
+        { status: 403 }
       )
     }
 
-    const { decision, notes } = validation.data
-
     const result = await ReviewQueue.reviewItem(
-      params.id,
-      userId,
-      decision as any,
+      id,
+      guard.profileId,
+      decision,
       notes
     )
 
     return NextResponse.json(result)
   } catch (error) {
-    console.error('Failed to submit review:', error)
-    return NextResponse.json(
-      { error: 'Failed to submit review' },
-      { status: 500 }
-    )
+    if (error instanceof Error && error.message.includes('already reviewed')) {
+      return NextResponse.json({ error: error.message }, { status: 409 })
+    }
+    return handleBoundaryError(error, 'admin-moderation-review')
   }
+}
+
+export async function OPTIONS(request: NextRequest) {
+  return handleCorsPreflight(request, ['POST', 'OPTIONS'])
 }

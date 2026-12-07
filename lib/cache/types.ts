@@ -90,7 +90,9 @@ export interface CacheWarmingStrategy {
   name: string
   keys?: string[]
   pattern?: string
-  dataFetcher: (key: string) => Promise<any>
+  dataFetcher?: (key: string) => Promise<any>
+  loader?: (key: string) => Promise<any>
+  ttl?: number
   schedule?: string // cron expression
   priority: number
   batchSize: number
@@ -101,6 +103,7 @@ export type CacheEvent =
   | 'miss'
   | 'set'
   | 'delete'
+  | 'clear'
   | 'expire'
   | 'evict'
   | 'error'

@@ -3,6 +3,7 @@ import { createServerSupabaseClient } from '@/lib/supabase-auth'
 import { auth } from '@clerk/nextjs/server'
 import { z } from 'zod'
 import { ApiErrors } from '@/lib/api-errors'
+import { handleBoundaryError, readBoundedJson } from '@/lib/primitives/api-boundary'
 
 const trackingSchema = z.object({
   term: z.string().min(1),
@@ -12,7 +13,7 @@ const trackingSchema = z.object({
 
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json()
+    const body = await readBoundedJson(request)
     const validation = trackingSchema.safeParse(body)
     
     if (!validation.success) {
@@ -95,7 +96,6 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ success: true })
     
   } catch (error) {
-    console.error('Tracking error:', error)
-    return ApiErrors.internalError('glossary-track', error)
+    return handleBoundaryError(error, 'glossary-track')
   }
 }

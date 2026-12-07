@@ -42,7 +42,7 @@ interface LogActivityParams {
 export async function logActivity(params: LogActivityParams): Promise<void> {
   try {
     const supabase = await createServerSupabaseClient()
-    const headersList = headers()
+    const headersList = await headers()
     
     // Get IP address (handle various proxy headers)
     const forwardedFor = headersList.get('x-forwarded-for')
@@ -84,7 +84,7 @@ export async function logBatchActivity(
 ): Promise<void> {
   try {
     const supabase = await createServerSupabaseClient()
-    const headersList = headers()
+    const headersList = await headers()
     
     // Get common request data
     const forwardedFor = headersList.get('x-forwarded-for')

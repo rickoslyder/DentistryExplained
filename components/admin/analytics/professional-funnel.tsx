@@ -106,7 +106,7 @@ export function ProfessionalFunnel({ data }: ProfessionalFunnelProps) {
                   </div>
                   <div className="text-right">
                     <p className="font-medium">{stage.percentage.toFixed(1)}%</p>
-                    {index > 0 && parseFloat(dropOff) > 0 && (
+                    {index > 0 && parseFloat(String(dropOff)) > 0 && (
                       <p className="text-sm text-red-500">
                         -{dropOff}% drop-off
                       </p>

@@ -1,57 +1,45 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { auth } from '@clerk/nextjs/server'
+import { z } from 'zod'
 import { testModeration } from '@/lib/moderation/utils'
 import { ModerationAggregator } from '@/lib/moderation'
-import { z } from 'zod'
+import { requireAdminAction } from '@/lib/primitives/auth-guard'
+import {
+  handleBoundaryError,
+  handleCorsPreflight,
+  readBoundedJson,
+} from '@/lib/primitives/api-boundary'
 
 const testSchema = z.object({
-  content: z.string().min(1).max(5000)
+  content: z.string().min(1).max(5000),
 })
 
 export async function POST(request: NextRequest) {
   try {
-    // Check authentication
-    const { userId } = await auth()
-    if (!userId) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
+    const guard = await requireAdminAction('moderate_comments')
+    if (!guard.ok) return guard.response
 
-    // TODO: Check if user has admin/moderator permissions
+    const body = await readBoundedJson(request)
+    const { content } = testSchema.parse(body)
 
-    const body = await request.json()
-    const validation = testSchema.safeParse(body)
-
-    if (!validation.success) {
-      return NextResponse.json(
-        { error: 'Invalid request', details: validation.error.errors },
-        { status: 400 }
-      )
-    }
-
-    const { content } = validation.data
-
-    // Run basic tests
     const basicTests = await testModeration(content)
-
-    // Run full moderation
     const fullResult = await ModerationAggregator.moderate({
       id: 'test-' + Date.now(),
       type: 'comment',
       content,
-      authorId: userId,
+      authorId: guard.profileId,
       source: 'test',
-      createdAt: new Date()
+      createdAt: new Date(),
     })
 
     return NextResponse.json({
       basicTests,
-      fullResult
+      fullResult,
     })
   } catch (error) {
-    console.error('Failed to test moderation:', error)
-    return NextResponse.json(
-      { error: 'Failed to test moderation' },
-      { status: 500 }
-    )
+    return handleBoundaryError(error, 'admin-moderation-test')
   }
+}
+
+export async function OPTIONS(request: NextRequest) {
+  return handleCorsPreflight(request, ['POST', 'OPTIONS'])
 }

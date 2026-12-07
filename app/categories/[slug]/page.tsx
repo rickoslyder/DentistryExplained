@@ -10,9 +10,9 @@ import Link from 'next/link'
 import { CategoryClientPage } from './client-page'
 
 interface PageProps {
-  params: {
+  params: Promise<{
     slug: string
-  }
+  }>
 }
 
 const ITEMS_PER_PAGE = 12
@@ -127,8 +127,8 @@ export default async function CategoryPage({ params }: PageProps) {
     )
   }
   
-  const featuredArticles = category.articles.filter(a => a.is_featured)
-  const regularArticles = category.articles.filter(a => !a.is_featured)
+  const featuredArticles = category.articles.filter((a: any) => a.is_featured)
+  const regularArticles = category.articles.filter((a: any) => !a.is_featured)
   
   // Get icon component based on icon name
   const iconComponents: Record<string, any> = {
@@ -162,7 +162,7 @@ export default async function CategoryPage({ params }: PageProps) {
           <div className="mb-12">
             <h2 className="text-2xl font-bold text-gray-900 mb-6">Subcategories</h2>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              {category.subcategories.map((subcat) => (
+              {category.subcategories.map((subcat: any) => (
                 <Link key={subcat.id} href={`/categories/${subcat.slug}`}>
                   <Card className="hover:shadow-lg transition-shadow cursor-pointer h-full">
                     <CardContent className="pt-6">

@@ -67,6 +67,31 @@ const ChartContainer = React.forwardRef<
 })
 ChartContainer.displayName = "Chart"
 
+const SAFE_CSS_IDENT_RE = /^[a-zA-Z0-9_-]+$/
+const SAFE_CSS_COLOR_RE = /^(?:#[0-9a-fA-F]{3,8}|(?:rgb|rgba|hsl|hsla)\([0-9.,%\s/+-]+\)|var\(--[a-zA-Z0-9_-]+\)|[a-zA-Z]{3,24})$/
+
+function buildSafeChartCss(id: string, colorConfig: Array<[string, ChartConfig[string]]>): string {
+  const safeId = id.replace(/[^a-zA-Z0-9_-]/g, '')
+  if (!safeId) return ''
+
+  return Object.entries(THEMES)
+    .map(([theme, prefix]) => {
+      const rules = colorConfig
+        .map(([key, itemConfig]) => {
+          if (!SAFE_CSS_IDENT_RE.test(key)) return null
+          const color =
+            itemConfig.theme?.[theme as keyof typeof itemConfig.theme] ||
+            itemConfig.color
+          if (!color || !SAFE_CSS_COLOR_RE.test(color.trim())) return null
+          return `  --color-${key}: ${color.trim()};`
+        })
+        .filter(Boolean)
+        .join("\n")
+      return `${prefix} [data-chart=${safeId}] {\n${rules}\n}`
+    })
+    .join("\n")
+}
+
 const ChartStyle = ({ id, config }: { id: string; config: ChartConfig }) => {
   const colorConfig = Object.entries(config).filter(
     ([_, config]) => config.theme || config.color
@@ -76,28 +101,12 @@ const ChartStyle = ({ id, config }: { id: string; config: ChartConfig }) => {
     return null
   }
 
-  return (
-    <style
-      dangerouslySetInnerHTML={{
-        __html: Object.entries(THEMES)
-          .map(
-            ([theme, prefix]) => `
-${prefix} [data-chart=${id}] {
-${colorConfig
-  .map(([key, itemConfig]) => {
-    const color =
-      itemConfig.theme?.[theme as keyof typeof itemConfig.theme] ||
-      itemConfig.color
-    return color ? `  --color-${key}: ${color};` : null
-  })
-  .join("\n")}
-}
-`
-          )
-          .join("\n"),
-      }}
-    />
-  )
+  const cssText = buildSafeChartCss(id, colorConfig)
+  if (!cssText) {
+    return null
+  }
+
+  return <style>{cssText}</style>
 }
 
 const ChartTooltip = RechartsPrimitive.Tooltip

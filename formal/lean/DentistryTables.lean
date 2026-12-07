@@ -1,0 +1,2 @@
+import DentistryTables.Generated
+import DentistryTables.Theorems

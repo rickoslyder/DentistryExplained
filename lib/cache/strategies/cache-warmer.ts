@@ -18,11 +18,38 @@ export interface WarmingResult {
 
 export class CacheWarmer {
   private strategies: Map<string, CacheWarmingStrategy> = new Map()
-  private warmingQueue: Array<() => Promise<void>> = new Map()
+  private warmingQueue: Array<() => Promise<void>> = []
   private isWarming: boolean = false
   private scheduledWarmings: Map<string, NodeJS.Timeout> = new Map()
 
   constructor(private cacheManager: CacheManager) {}
+
+  async warm(strategyId: string): Promise<WarmingResult> {
+    if (this.strategies.has(strategyId)) {
+      return this.warmByStrategy(strategyId)
+    }
+    return {
+      totalKeys: 0,
+      successCount: 0,
+      failureCount: 0,
+      duration: 0,
+      errors: [],
+    }
+  }
+
+  async warmItem(item: { key: string; fetcher: string; params?: unknown }): Promise<boolean> {
+    const strategy = this.strategies.get(item.fetcher)
+    const loader = strategy?.loader ?? strategy?.dataFetcher
+    if (!strategy || !loader) {
+      return false
+    }
+    const value = await loader(item.key)
+    if (value !== null && value !== undefined) {
+      await this.cacheManager.set(item.key, value, { ttl: strategy.ttl })
+      return true
+    }
+    return false
+  }
 
   /**
    * Register a warming strategy
@@ -122,7 +149,7 @@ export class CacheWarmer {
           successCount++
         } catch (error) {
           failureCount++
-          errors.push({ key, error: error.message })
+          errors.push({ key, error: error instanceof Error ? error.message : String(error) })
         }
       })
 
@@ -183,15 +210,20 @@ export class CacheWarmer {
     // Warm keys in batches
     const batches = chunk(keys, strategy.batchSize || 10)
 
+    const fetcher = strategy.dataFetcher ?? strategy.loader
+    if (!fetcher) {
+      return { totalKeys: 0, successCount: 0, failureCount: 0, duration: Date.now() - startTime, errors }
+    }
+
     for (const batch of batches) {
       const promises = batch.map(async key => {
         try {
-          const data = await strategy.dataFetcher(key)
+          const data = await fetcher(key)
           await this.cacheManager.set(key, data)
           successCount++
         } catch (error) {
           failureCount++
-          errors.push({ key, error: error.message })
+          errors.push({ key, error: error instanceof Error ? error.message : String(error) })
         }
       })
 

@@ -232,7 +232,7 @@ export function MDXEditorWithPanels({
                 <div className="flex-1 overflow-hidden">
                   <MDXAISuggestionsPanel
                     content={value}
-                    cursorPosition={cursorPosition}
+                    cursorPosition={cursorPosition ?? 0}
                     onApplySuggestion={handleApplySuggestion}
                     apiEndpoint={apiEndpoint}
                     apiKey={apiKey}

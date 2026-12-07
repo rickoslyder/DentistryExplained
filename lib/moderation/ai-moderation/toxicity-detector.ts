@@ -15,6 +15,7 @@ import {
 } from '../types'
 import { getSettings } from '@/lib/settings'
 import { cacheManager } from '@/lib/cache'
+import { safeFetch } from '@/lib/primitives/http-safe'
 
 export class ToxicityDetector {
   private static readonly CACHE_PREFIX = 'moderation:toxicity:'
@@ -110,8 +111,9 @@ export class ToxicityDetector {
       throw new Error('OpenAI API key not configured')
     }
 
-    const response = await fetch('https://api.openai.com/v1/moderations', {
+    const response = await safeFetch('https://api.openai.com/v1/moderations', {
       method: 'POST',
+      allowedHosts: ['api.openai.com'],
       headers: {
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${apiKey}`
@@ -199,16 +201,17 @@ export class ToxicityDetector {
       throw new Error('Perspective API key not configured')
     }
 
-    const response = await fetch(
-      `https://commentanalyzer.googleapis.com/v1alpha1/comments:analyze?key=${apiKey}`,
+    const response = await safeFetch(
+      `https://commentanalyzer.googleapis.com/v1alpha1/comments:analyze?key=${encodeURIComponent(apiKey)}`,
       {
         method: 'POST',
+        allowedHosts: ['commentanalyzer.googleapis.com'],
         headers: {
           'Content-Type': 'application/json'
         },
         body: JSON.stringify({
           comment: { text: content },
-          requestedAttributes: attributes.reduce((acc, attr) => {
+          requestedAttributes: attributes.reduce((acc: Record<string, any>, attr: string) => {
             acc[attr] = {}
             return acc
           }, {} as Record<string, any>)
@@ -278,7 +281,7 @@ export class ToxicityDetector {
       headers['Authorization'] = `Bearer ${apiKey}`
     }
 
-    const response = await fetch(endpoint, {
+    const response = await safeFetch(endpoint, {
       method: 'POST',
       headers,
       body: JSON.stringify({ content })

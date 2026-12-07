@@ -1,8 +1,17 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createServerSupabaseClient } from '@/lib/supabase-auth'
 import { z } from 'zod'
-import { auth } from '@clerk/nextjs/server'
 import { liteLLMConfig, isLiteLLMConfigured } from '@/lib/config/litellm'
+import { requireAdminAction } from '@/lib/primitives/auth-guard'
+import {
+  handleBoundaryError,
+  handleCorsPreflight,
+  readBoundedJson,
+  safeJsonParse,
+} from '@/lib/primitives/api-boundary'
+import {
+  buildConfiguredProxyFetchOptions,
+  safeFetch,
+} from '@/lib/primitives/http-safe'
 
 // Schema for generated terms
 const generatedTermSchema = z.object({
@@ -24,26 +33,12 @@ const requestSchema = z.object({
 
 export async function POST(request: NextRequest) {
   try {
-    // Check authentication
-    const { userId } = await auth()
-    if (!userId) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
+    const guard = await requireAdminAction('manage_glossary')
+    if (!guard.ok) return guard.response
+    const supabase = guard.supabase
 
-    // Validate user is admin
-    const supabase = await createServerSupabaseClient()
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('role')
-      .eq('clerk_id', userId)
-      .single()
-
-    if (!profile || profile.role !== 'admin') {
-      return NextResponse.json({ error: 'Admin access required' }, { status: 403 })
-    }
-
-    // Parse and validate request
-    const body = await request.json()
+    // Parse and validate bounded request body
+    const body = await readBoundedJson(request)
     const { count, category, difficulty } = requestSchema.parse(body)
 
     // Get existing terms to avoid duplicates
@@ -100,32 +95,37 @@ Important:
       }, { status: 503 })
     }
 
-    // Call LiteLLM API
-    const response = await fetch(`${liteLLMConfig.proxyUrl}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${liteLLMConfig.apiKey}`
-      },
-      body: JSON.stringify({
-        model: liteLLMConfig.defaultModel,
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt + '\n\nReturn your response as a JSON array.' }
-        ],
-        temperature: 0.7,
-        max_tokens: 3000,
-        stream: false
+    // Call LiteLLM API via SSRF-hardened safeFetch pinned to configured proxy host
+    const response = await safeFetch(
+      `${liteLLMConfig.proxyUrl}/chat/completions`,
+      buildConfiguredProxyFetchOptions(liteLLMConfig.proxyUrl, {
+        method: 'POST',
+        timeoutMs: 30_000,
+        signal: request.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${liteLLMConfig.apiKey}`,
+        },
+        body: JSON.stringify({
+          model: liteLLMConfig.defaultModel,
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userPrompt + '\n\nReturn your response as a JSON array.' },
+          ],
+          temperature: 0.7,
+          max_tokens: 3000,
+          stream: false,
+        }),
       })
-    })
+    )
 
     if (!response.ok) {
-      console.error('LiteLLM API error:', await response.text())
-      return NextResponse.json({ error: 'Failed to generate terms' }, { status: 500 })
+      console.error('LiteLLM API error:', response.status)
+      return NextResponse.json({ error: 'Failed to generate terms' }, { status: 502 })
     }
 
-    const aiData = await response.json()
-    let content = aiData.choices[0]?.message?.content || '[]'
+    const aiData = await response.json() as any
+    let content = aiData.choices?.[0]?.message?.content || '[]'
     
     // Clean up the response - remove markdown code blocks if present
     content = content.trim()
@@ -139,7 +139,7 @@ Important:
     }
     content = content.trim()
     
-    const generatedContent = JSON.parse(content)
+    const generatedContent = safeJsonParse<any>(content)
 
     // Extract array from response (handle different response formats)
     let terms = Array.isArray(generatedContent) ? generatedContent : 
@@ -178,18 +178,10 @@ Important:
     })
 
   } catch (error) {
-    console.error('Term generation error:', error)
-    
-    if (error instanceof z.ZodError) {
-      return NextResponse.json({ 
-        error: 'Invalid request', 
-        details: error.errors 
-      }, { status: 400 })
-    }
-
-    return NextResponse.json({ 
-      error: 'Failed to generate terms',
-      message: error instanceof Error ? error.message : 'Unknown error'
-    }, { status: 500 })
+    return handleBoundaryError(error, 'glossary-generate')
   }
+}
+
+export async function OPTIONS(request: NextRequest) {
+  return handleCorsPreflight(request, ['POST', 'OPTIONS'])
 }

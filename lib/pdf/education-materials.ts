@@ -1,4 +1,5 @@
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib'
+import { safeOwnGet } from '@/lib/primitives/sanitize'
 
 interface PracticeDetails {
   practiceName: string
@@ -364,10 +365,29 @@ const educationMaterialTemplates: Record<string, any> = {
   }
 }
 
+export const ALLOWED_EDUCATION_MATERIAL_IDS = Object.keys(educationMaterialTemplates) as readonly string[]
+
+export function isValidEducationMaterialId(materialId: string): boolean {
+  return safeOwnGet(educationMaterialTemplates, materialId) !== undefined
+}
+
+export class UnknownEducationMaterialError extends Error {
+  constructor(materialId: string) {
+    super(`Unknown education material template: ${materialId}`)
+    this.name = 'UnknownEducationMaterialError'
+  }
+}
+
 export async function generateEducationMaterialPDF(
   materialId: string,
   practiceDetails: PracticeDetails
 ): Promise<Buffer> {
+  // Prototype-safe own-property lookup; reject unknown IDs instead of falling back
+  const template = safeOwnGet(educationMaterialTemplates, materialId)
+  if (!template) {
+    throw new UnknownEducationMaterialError(materialId)
+  }
+
   // Create a new PDF document
   const pdfDoc = await PDFDocument.create()
   const helveticaFont = await pdfDoc.embedFont(StandardFonts.Helvetica)
@@ -376,9 +396,6 @@ export async function generateEducationMaterialPDF(
   // Add a page
   const page = pdfDoc.addPage([612, 792]) // Letter size
   const { width, height } = page.getSize()
-
-  // Get template
-  const template = educationMaterialTemplates[materialId] || educationMaterialTemplates['oral-hygiene-basics']
 
   let yPosition = height - 50
 

@@ -328,7 +328,7 @@ export default function EmailTemplateEditPage({ params }: { params: Promise<{ id
             {/* Email Content */}
             <EmailTemplateEditor
               template={template}
-              onChange={setTemplate}
+              onChange={(updated) => setTemplate((prev) => (prev ? { ...prev, ...updated } : prev))}
             />
 
             {/* Change Notes */}

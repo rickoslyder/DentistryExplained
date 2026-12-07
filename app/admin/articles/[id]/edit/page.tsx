@@ -1,5 +1,6 @@
 import { ArticleEditor } from '@/components/admin/article-editor'
 import { createServerSupabaseClient } from '@/lib/supabase-auth'
+import { requireAdminPageAction } from '@/lib/primitives/auth-guard'
 import { notFound } from 'next/navigation'
 
 export const dynamic = 'force-dynamic'
@@ -32,12 +33,14 @@ async function getCategories() {
 }
 
 interface PageProps {
-  params: { id: string }
+  params: Promise<{ id: string }>
 }
 
 export default async function EditArticlePage({ params }: PageProps) {
+  await requireAdminPageAction('manage_articles')
+  const { id } = await params
   const [article, categories] = await Promise.all([
-    getArticle(params.id),
+    getArticle(id),
     getCategories()
   ])
   
@@ -51,7 +54,6 @@ export default async function EditArticlePage({ params }: PageProps) {
       <ArticleEditor 
         article={article} 
         categories={categories} 
-        mode="edit"
       />
     </div>
   )

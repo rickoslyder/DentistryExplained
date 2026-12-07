@@ -1,6 +1,7 @@
 export const dynamic = 'force-dynamic'
 
 import { createServerSupabaseClient } from '@/lib/supabase-auth'
+import { requireAdminPageAction } from '@/lib/primitives/auth-guard'
 import { ArticlesDataTable } from '@/components/admin/articles-data-table'
 import { ArticlesPageClient } from '@/components/admin/articles-page-client'
 import { Button } from '@/components/ui/button'
@@ -43,6 +44,7 @@ interface PageProps {
 }
 
 export default async function ArticlesPage({ searchParams }: PageProps) {
+  await requireAdminPageAction('manage_articles')
   const params = await searchParams
   const currentPage = parseInt(params.page || '1')
   const { articles, totalCount } = await getArticles(currentPage)

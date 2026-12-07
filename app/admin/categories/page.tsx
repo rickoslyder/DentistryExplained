@@ -1,4 +1,5 @@
 import { createServerSupabaseClient } from '@/lib/supabase-auth'
+import { requireAdminPageAction } from '@/lib/primitives/auth-guard'
 import { CategoriesManager } from '@/components/admin/categories-manager'
 
 export const dynamic = 'force-dynamic'
@@ -36,6 +37,7 @@ async function getCategories() {
 }
 
 export default async function CategoriesPage() {
+  await requireAdminPageAction('manage_articles')
   const categories = await getCategories()
   
   return (

@@ -1,5 +1,6 @@
 import { notFound } from 'next/navigation'
 import { createServerSupabaseClient } from '@/lib/supabase-auth'
+import { requireAdminPageAction } from '@/lib/primitives/auth-guard'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -18,9 +19,9 @@ import {
 } from 'lucide-react'
 
 interface PageProps {
-  params: {
+  params: Promise<{
     id: string
-  }
+  }>
 }
 
 async function getComment(id: string) {
@@ -113,7 +114,9 @@ async function getComment(id: string) {
   }
 }
 
-export default async function CommentDetailsPage({ params }: PageProps) {
+export default async function CommentDetailsPage({ params: paramsPromise }: PageProps) {
+  await requireAdminPageAction('moderate_comments')
+  const params = await paramsPromise
   const comment = await getComment(params.id)
   
   if (!comment) {

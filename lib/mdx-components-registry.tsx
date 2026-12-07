@@ -4,9 +4,9 @@
  */
 
 import React from 'react'
-import Image from 'next/image'
-import Link from 'next/link'
 import { cn } from '@/lib/utils'
+import { safeBaseMdxComponents } from '@/lib/mdx-safe-components'
+import { validateSafeImageUrl, validateSafeLinkUrl } from '@/lib/primitives/sanitize'
 
 // UI Components
 import { Alert as CustomAlert, AlertDescription as CustomAlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -158,11 +158,9 @@ export const MDX_COMPONENT_DEFINITIONS: ComponentDefinition[] = [
   },
 ]
 
-// The actual component implementations
+// The actual component implementations (inherits hardened a, img, iframe, Link, Image, VideoEmbed)
 export const MDX_COMPONENTS = {
-  // Next.js components
-  Image,
-  Link,
+  ...safeBaseMdxComponents,
   
   // Basic formatting
   Alert: ({ type = 'info', children }: any) => {
@@ -457,21 +455,25 @@ export const MDX_COMPONENTS = {
   ),
   
   // Interactive components
-  BeforeAfterGallery: ({ before, after, caption }: any) => (
-    <div className="before-after-gallery my-4">
-      <div className="grid grid-cols-2 gap-4">
-        <div>
-          <p className="text-sm font-medium mb-2">Before</p>
-          <img src={before} alt="Before treatment" className="w-full rounded-lg" />
+  BeforeAfterGallery: ({ before, after, caption }: any) => {
+    const safeBefore = validateSafeImageUrl(before)
+    const safeAfter = validateSafeImageUrl(after)
+    return (
+      <div className="before-after-gallery my-4">
+        <div className="grid grid-cols-2 gap-4">
+          <div>
+            <p className="text-sm font-medium mb-2">Before</p>
+            {safeBefore && <img src={safeBefore} alt="Before treatment" className="w-full rounded-lg" />}
+          </div>
+          <div>
+            <p className="text-sm font-medium mb-2">After</p>
+            {safeAfter && <img src={safeAfter} alt="After treatment" className="w-full rounded-lg" />}
+          </div>
         </div>
-        <div>
-          <p className="text-sm font-medium mb-2">After</p>
-          <img src={after} alt="After treatment" className="w-full rounded-lg" />
-        </div>
+        {caption && <p className="text-sm text-center text-gray-600 mt-2">{caption}</p>}
       </div>
-      {caption && <p className="text-sm text-center text-gray-600 mt-2">{caption}</p>}
-    </div>
-  ),
+    )
+  },
   
   AppointmentChecklist: ({ title, items = [] }: any) => (
     <Card className="my-4">
@@ -606,7 +608,7 @@ export const MDX_COMPONENTS = {
                 type="number"
                 min={field.min}
                 max={field.max}
-                step={field.step || 1}
+                step={'step' in field ? field.step || 1 : 1}
                 value={inputs[field.name] || ''}
                 onChange={(e) => setInputs(prev => ({
                   ...prev,
@@ -697,22 +699,6 @@ export const MDX_COMPONENTS = {
     </ol>
   ),
   
-  VideoEmbed: ({ url, title }: any) => (
-    <div className="video-embed mb-6">
-      <div className="relative pb-[56.25%] h-0">
-        <iframe
-          src={url}
-          title={title || 'Video'}
-          frameBorder="0"
-          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-          allowFullScreen
-          className="absolute top-0 left-0 w-full h-full rounded-lg"
-        />
-      </div>
-      {title && <p className="text-sm text-gray-600 mt-2 text-center">{title}</p>}
-    </div>
-  ),
-  
   // Enhanced components mentioned in AI suggestions
   EnhancedCostTable: ({ items = [], showCalculator = false, title }: any) => (
     <Card className="my-4">
@@ -735,7 +721,7 @@ export const MDX_COMPONENTS = {
               <div className="text-right">
                 <p className="font-semibold">{item.cost}</p>
                 {item.nhs !== undefined && (
-                  <Badge variant={item.nhs ? "success" : "secondary"} className="text-xs">
+                  <Badge variant={item.nhs ? "default" : "secondary"} className="text-xs">
                     {item.nhs ? 'NHS' : 'Private'}
                   </Badge>
                 )}
@@ -797,39 +783,42 @@ export const MDX_COMPONENTS = {
     </div>
   ),
   
-  VideoConsultationCard: ({ provider, datetime, platform, meetingLink }: any) => (
-    <Card className="my-4">
-      <CardHeader className="pb-3">
-        <CardTitle className="flex items-center gap-2">
-          <Video className="w-5 h-5" />
-          Video Consultation
-        </CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-3">
-        <div className="grid grid-cols-2 gap-4 text-sm">
-          <div>
-            <p className="text-muted-foreground">Provider</p>
-            <p className="font-medium">{provider}</p>
+  VideoConsultationCard: ({ provider, datetime, platform, meetingLink }: any) => {
+    const safeMeetingLink = validateSafeLinkUrl(meetingLink)
+    return (
+      <Card className="my-4">
+        <CardHeader className="pb-3">
+          <CardTitle className="flex items-center gap-2">
+            <Video className="w-5 h-5" />
+            Video Consultation
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <div className="grid grid-cols-2 gap-4 text-sm">
+            <div>
+              <p className="text-muted-foreground">Provider</p>
+              <p className="font-medium">{provider}</p>
+            </div>
+            <div>
+              <p className="text-muted-foreground">Date & Time</p>
+              <p className="font-medium">{datetime}</p>
+            </div>
+            <div>
+              <p className="text-muted-foreground">Platform</p>
+              <p className="font-medium">{platform}</p>
+            </div>
           </div>
-          <div>
-            <p className="text-muted-foreground">Date & Time</p>
-            <p className="font-medium">{datetime}</p>
-          </div>
-          <div>
-            <p className="text-muted-foreground">Platform</p>
-            <p className="font-medium">{platform}</p>
-          </div>
-        </div>
-        {meetingLink && (
-          <Button className="w-full" asChild>
-            <a href={meetingLink} target="_blank" rel="noopener noreferrer">
-              Join Meeting
-            </a>
-          </Button>
-        )}
-      </CardContent>
-    </Card>
-  ),
+          {safeMeetingLink && (
+            <Button className="w-full" asChild>
+              <a href={safeMeetingLink} target="_blank" rel="noopener noreferrer">
+                Join Meeting
+              </a>
+            </Button>
+          )}
+        </CardContent>
+      </Card>
+    )
+  },
   
   InsuranceInfoBox: ({ provider, coverage, cost, details }: any) => (
     <Card className="my-4">

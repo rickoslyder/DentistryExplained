@@ -1,33 +1,24 @@
+import { requireAdminAction } from '@/lib/primitives/auth-guard'
+import { readBoundedJson, handleBoundaryError } from '@/lib/primitives/api-boundary'
 import { NextRequest, NextResponse } from 'next/server'
-import { auth } from '@clerk/nextjs/server'
-import { createServerSupabaseClient } from '@/lib/supabase-auth'
 
 export async function PATCH(
   request: NextRequest,
-  { params }: { params: { id: string; commentId: string } }
+  _routeContext: { params: Promise<{ id: string; commentId: string }> }
 ) {
+  const params = await _routeContext.params
+  const _adminGuard = await requireAdminAction('manage_articles')
+  if (!_adminGuard.ok) return _adminGuard.response
+
   try {
-    const authResult = await auth()
-    if (!authResult || authResult.sessionClaims?.role !== 'admin') {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
-
-    const supabase = await createServerSupabaseClient()
-    const body = await request.json()
-
-    // Get user profile
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('id')
-      .eq('clerk_id', authResult.userId)
-      .single()
-
-    if (!profile) {
-      return NextResponse.json({ error: 'Profile not found' }, { status: 404 })
-    }
+    const supabase = _adminGuard.supabase
+    const body = await readBoundedJson<{
+      content?: string
+      resolved?: boolean
+    }>(request)
 
     // Update comment
-    const updateData: any = {}
+    const updateData: Record<string, unknown> = {}
     
     if (body.content !== undefined) {
       updateData.content = body.content
@@ -36,7 +27,7 @@ export async function PATCH(
     if (body.resolved !== undefined) {
       updateData.resolved = body.resolved
       if (body.resolved) {
-        updateData.resolved_by = profile.id
+        updateData.resolved_by = _adminGuard.profileId
         updateData.resolved_at = new Date().toISOString()
       } else {
         updateData.resolved_by = null
@@ -73,22 +64,20 @@ export async function PATCH(
 
     return NextResponse.json(comment)
   } catch (error) {
-    console.error('Error in comment PATCH:', error)
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+    return handleBoundaryError(error, 'admin-article-comment-patch')
   }
 }
 
 export async function DELETE(
   request: NextRequest,
-  { params }: { params: { id: string; commentId: string } }
+  _routeContext: { params: Promise<{ id: string; commentId: string }> }
 ) {
-  try {
-    const authResult = await auth()
-    if (!authResult || authResult.sessionClaims?.role !== 'admin') {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
+  const params = await _routeContext.params
+  const _adminGuard = await requireAdminAction('manage_articles')
+  if (!_adminGuard.ok) return _adminGuard.response
 
-    const supabase = await createServerSupabaseClient()
+  try {
+    const supabase = _adminGuard.supabase
 
     // Delete comment (cascade will handle replies)
     const { error } = await supabase
@@ -104,7 +93,6 @@ export async function DELETE(
 
     return NextResponse.json({ success: true })
   } catch (error) {
-    console.error('Error in comment DELETE:', error)
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+    return handleBoundaryError(error, 'admin-article-comment-delete')
   }
 }

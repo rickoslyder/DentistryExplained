@@ -368,7 +368,6 @@ export function MDXComponentPreview({ componentType, onInsert, className }: Comp
             scheduledTime: "January 15, 2025 at 2:00 PM",
             duration: "30 minutes",
             dentistName: "Dr. Sarah Johnson",
-            dentistEmail: "dr.johnson@dentalclinic.com"
           }}
         />
       )
@@ -431,10 +430,10 @@ export function MDXComponentPreview({ componentType, onInsert, className }: Comp
       preview: () => (
         <EnhancedCostTable
           costs={[
-            { item: "Consultation", cost: "£50-100", nhs: true },
-            { item: "X-Ray", cost: "£25-50", nhs: true },
-            { item: "Filling", cost: "£65.20", nhs: true },
-            { item: "Crown", cost: "£282.80", nhs: true }
+            { item: "Consultation", cost: 75, nhsCost: 26.8 },
+            { item: "X-Ray", cost: 35, nhsCost: 26.8 },
+            { item: "Filling", cost: 65.2, nhsCost: 73.5 },
+            { item: "Crown", cost: 282.8, nhsCost: 319.1 }
           ]}
           showPaymentCalculator={false}
           showInsuranceEstimator={false}
@@ -501,7 +500,7 @@ export function MDXComponentPreview({ componentType, onInsert, className }: Comp
               title: "Treatment Decision",
               date: "Day 3",
               description: "Choose your treatment path",
-              type: "decision",
+              type: "branch",
               branches: [
                 {
                   id: "branch-1",
@@ -595,7 +594,13 @@ export function MDXComponentPreview({ componentType, onInsert, className }: Comp
     }
   }
 
-  const component = componentExamples[componentType as keyof typeof componentExamples]
+  const component = componentExamples[componentType as keyof typeof componentExamples] as {
+    title: string
+    description: string
+    variants?: boolean
+    template: (variant?: string) => string
+    preview: (variant?: string) => React.ReactNode
+  } | undefined
   if (!component) return null
 
   const currentTemplate = component.variants 

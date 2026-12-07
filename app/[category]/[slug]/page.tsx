@@ -9,10 +9,10 @@ import Link from 'next/link'
 import { ArticleTrackingWrapper } from '@/components/article/article-tracking-wrapper'
 
 interface PageProps {
-  params: {
+  params: Promise<{
     category: string
     slug: string
-  }
+  }>
 }
 
 async function getArticle(category: string, slug: string) {
@@ -58,10 +58,14 @@ async function getArticle(category: string, slug: string) {
   
   return {
     ...article,
-    relatedArticles: relatedArticles?.map(r => ({
-      ...r.related_article,
-      slug: `${r.related_article.category.slug}/${r.related_article.slug}`
-    })) || []
+    relatedArticles: relatedArticles?.map(r => {
+      const rel = Array.isArray(r.related_article) ? r.related_article[0] : r.related_article
+      const cat = Array.isArray(rel?.category) ? rel.category[0] : rel?.category
+      return {
+        ...rel,
+        slug: `${cat?.slug || ''}/${rel?.slug || ''}`
+      }
+    }).filter(a => Boolean(a.slug && a.slug !== '/')) || []
   }
 }
 

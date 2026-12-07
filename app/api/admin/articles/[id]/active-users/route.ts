@@ -1,11 +1,16 @@
+import { requireAdminAction } from '@/lib/primitives/auth-guard'
 import { NextRequest, NextResponse } from 'next/server'
 import { auth } from '@clerk/nextjs/server'
 import { createServerSupabaseClient } from '@/lib/supabase-auth'
 
 export async function GET(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  _routeContext: { params: Promise<{ id: string }> }
 ) {
+  const params = await _routeContext.params
+  const _adminGuard = await requireAdminAction('manage_articles')
+  if (!_adminGuard.ok) return _adminGuard.response
+
   try {
     const authResult = await auth()
     if (!authResult || authResult.sessionClaims?.role !== 'admin') {
@@ -15,10 +20,8 @@ export async function GET(
     const supabase = await createServerSupabaseClient()
 
     // Get active users from Supabase presence
-    const { data: presenceData } = await supabase
-      .channel(`article-presence:${params.id}`)
-      .presence()
-      .get()
+    const channel = supabase.channel(`article-presence:${params.id}`)
+    const presenceData = channel.presenceState ? channel.presenceState() : {}
 
     // Transform presence data into user list
     const activeUsers = Object.values(presenceData || {}).flat().map((presence: any) => ({

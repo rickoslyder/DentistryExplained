@@ -1,3 +1,4 @@
+import { requireAdminAction } from '@/lib/primitives/auth-guard'
 import { NextRequest, NextResponse } from 'next/server'
 import { startOfHour, startOfDay, subHours, subDays } from 'date-fns'
 import { unifiedAnalytics } from '@/lib/analytics-unified'
@@ -34,6 +35,9 @@ function calculateWebVitalRating(metric: string, value: number): 'good' | 'needs
 }
 
 export async function GET(request: NextRequest) {
+  const _adminGuard = await requireAdminAction('view_analytics')
+  if (!_adminGuard.ok) return _adminGuard.response
+
   try {
     // Check authentication using Clerk directly
     const { auth } = await import('@clerk/nextjs/server')

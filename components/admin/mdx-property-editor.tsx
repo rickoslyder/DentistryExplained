@@ -210,12 +210,14 @@ export function MDXPropertyEditor({
     )
   }
 
+  const componentProps = componentDef.props as Record<string, any>
+
   const handlePropChange = (key: string, value: any) => {
     setProps(prev => ({ ...prev, [key]: value }))
   }
 
   const handleArrayItemAdd = (key: string) => {
-    const def = componentDef.props[key]
+    const def = componentProps[key]
     if (def.type !== 'array') return
 
     let newItem: any
@@ -280,7 +282,7 @@ export function MDXPropertyEditor({
     
     // Handle simple props
     Object.entries(filteredProps).forEach(([key, value]) => {
-      const def = componentDef.props[key]
+      const def = componentProps[key]
       if (!def) return
 
       if (def.type === 'boolean') {
@@ -298,14 +300,14 @@ export function MDXPropertyEditor({
 
     // Handle array props
     const hasArrayProps = Object.entries(filteredProps).some(([key, value]) => {
-      const def = componentDef.props[key]
+      const def = componentProps[key]
       return def?.type === 'array' && Array.isArray(value) && value.length > 0
     })
 
     if (hasArrayProps) {
       code += '\n'
       Object.entries(filteredProps).forEach(([key, value]) => {
-        const def = componentDef.props[key]
+        const def = componentProps[key]
         if (def?.type === 'array' && Array.isArray(value) && value.length > 0) {
           code += `  ${key}={${JSON.stringify(value, null, 2).split('\n').map((line, i) => i === 0 ? line : '  ' + line).join('\n')}}\n`
         }

@@ -1,56 +1,55 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { auth } from '@clerk/nextjs/server'
-import { createServerSupabaseClient } from '@/lib/supabase-auth'
 import { subDays, startOfDay, endOfDay } from 'date-fns'
+import { requireAdminAction } from '@/lib/primitives/auth-guard'
+import { handleBoundaryError } from '@/lib/primitives/api-boundary'
+import { GET as getRevenue } from '@/app/api/analytics/revenue/route'
+import { GET as getFunnel } from '@/app/api/analytics/funnel/route'
+import { GET as getContentPerformance } from '@/app/api/analytics/content-performance/route'
 
 export async function GET(request: NextRequest) {
   try {
-    // Check authentication
-    const { userId } = await auth()
-    if (!userId) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
+    const guard = await requireAdminAction('view_analytics')
+    if (!guard.ok) return guard.response
 
     const searchParams = request.nextUrl.searchParams
-    const days = parseInt(searchParams.get('days') || '7')
-    
-    const supabase = await createServerSupabaseClient()
+    const days = Math.min(365, Math.max(1, parseInt(searchParams.get('days') || '7', 10) || 7))
+
+    const supabase = guard.supabase
     const startDate = startOfDay(subDays(new Date(), days - 1))
     const endDate = endOfDay(new Date())
 
-    // Fetch all metrics in parallel
-    const [
-      revenueResponse,
-      funnelResponse,
-      contentResponse
-    ] = await Promise.all([
-      fetch(new URL('/api/analytics/revenue', request.url).toString() + `?days=${days}`, {
-        headers: request.headers
-      }),
-      fetch(new URL('/api/analytics/funnel', request.url).toString() + `?days=${days}`, {
-        headers: request.headers
-      }),
-      fetch(new URL('/api/analytics/content-performance', request.url).toString() + `?days=${days}&limit=10`, {
-        headers: request.headers
-      })
+    // Invoke sibling handlers directly in-process (no outbound HTTP / Host-header SSRF)
+    const revenueReq = new NextRequest(`http://localhost/api/analytics/revenue?days=${days}`, {
+      headers: request.headers,
+    })
+    const funnelReq = new NextRequest(`http://localhost/api/analytics/funnel?days=${days}`, {
+      headers: request.headers,
+    })
+    const contentReq = new NextRequest(`http://localhost/api/analytics/content-performance?days=${days}&limit=10`, {
+      headers: request.headers,
+    })
+
+    const [revenueResponse, funnelResponse, contentResponse] = await Promise.all([
+      getRevenue(revenueReq),
+      getFunnel(funnelReq),
+      getContentPerformance(contentReq),
     ])
 
     if (!revenueResponse.ok || !funnelResponse.ok || !contentResponse.ok) {
-      throw new Error('Failed to fetch analytics data')
+      return NextResponse.json({ error: 'Failed to aggregate analytics data' }, { status: 500 })
     }
 
     const [revenueMetrics, funnelData, contentPerformance] = await Promise.all([
       revenueResponse.json(),
       funnelResponse.json(),
-      contentResponse.json()
+      contentResponse.json(),
     ])
 
-    // Get basic analytics data for backward compatibility
     const [
       { count: totalArticles },
       { count: totalUsers },
       { count: totalSessions },
-      { count: totalViews }
+      { count: totalViews },
     ] = await Promise.all([
       supabase.from('articles').select('*', { count: 'exact', head: true }).eq('status', 'published'),
       supabase.from('profiles').select('*', { count: 'exact', head: true }),
@@ -59,7 +58,7 @@ export async function GET(request: NextRequest) {
         .from('article_views')
         .select('*', { count: 'exact', head: true })
         .gte('viewed_at', startDate.toISOString())
-        .lte('viewed_at', endDate.toISOString())
+        .lte('viewed_at', endDate.toISOString()),
     ])
 
     return NextResponse.json({
@@ -72,14 +71,10 @@ export async function GET(request: NextRequest) {
           totalUsers: totalUsers || 0,
           totalSessions: totalSessions || 0,
           totalViews: totalViews || 0,
-        }
-      }
+        },
+      },
     })
   } catch (error) {
-    console.error('Failed to fetch overview analytics:', error)
-    return NextResponse.json(
-      { error: 'Failed to fetch overview analytics' },
-      { status: 500 }
-    )
+    return handleBoundaryError(error, 'analytics-overview')
   }
 }

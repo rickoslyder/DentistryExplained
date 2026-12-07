@@ -1,44 +1,37 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { currentUser } from '@clerk/nextjs/server'
-import { createServerSupabaseClient } from '@/lib/supabase-auth'
 import { z } from 'zod'
+import { requireAdminAction } from '@/lib/primitives/auth-guard'
+import {
+  handleBoundaryError,
+  handleCorsPreflight,
+  readBoundedJson,
+} from '@/lib/primitives/api-boundary'
+import {
+  canRoleReviewVerification,
+  normalizeVerificationStatus,
+  toDatabaseVerificationStatus,
+} from '@/lib/state/workflows'
 import { sendVerificationApprovedEmail, sendVerificationRejectedEmail } from '@/lib/email/verification-emails'
 
 const reviewSchema = z.object({
-  action: z.enum(['approve', 'reject']),
-  rejection_reason: z.string().optional(),
-  expiry_date: z.string().optional(),
+  action: z.enum(['approve', 'reject', 'revoke']),
+  rejection_reason: z.string().max(1000).optional(),
+  expiry_date: z.string().max(64).optional(),
 })
 
 export async function POST(
   req: NextRequest,
-  { params }: { params: { verificationId: string } }
+  { params }: { params: Promise<{ verificationId: string }> }
 ) {
   try {
-    const user = await currentUser()
-    if (!user) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
+    const guard = await requireAdminAction('review_verifications')
+    if (!guard.ok) return guard.response
 
-    const supabase = await createServerSupabaseClient()
-    
-    // Check if user is admin
-    const { data: profile } = await supabase
-      .from('user_profiles')
-      .select('role')
-      .eq('id', user.id)
-      .single()
+    const rawBody = await readBoundedJson(req)
+    const validatedData = reviewSchema.parse(rawBody)
+    const { verificationId } = await Promise.resolve(params)
 
-    if (!profile || profile.role !== 'admin') {
-      return NextResponse.json({ error: 'Access denied' }, { status: 403 })
-    }
-
-    const body = await req.json()
-    const validatedData = reviewSchema.parse(body)
-    const verificationId = params.verificationId
-
-    // Get current verification with user profile
-    const { data: verification, error: verificationError } = await supabase
+    const { data: verification, error: verificationError } = await guard.supabase
       .from('professional_verifications')
       .select(`
         *,
@@ -54,101 +47,105 @@ export async function POST(
       return NextResponse.json({ error: 'Verification not found' }, { status: 404 })
     }
 
-    if (verification.verification_status !== 'pending') {
-      return NextResponse.json({ 
-        error: 'Only pending verifications can be reviewed' 
-      }, { status: 400 })
+    const currentStatus = normalizeVerificationStatus(verification.verification_status)
+    const targetStatus =
+      validatedData.action === 'approve'
+        ? 'approved'
+        : validatedData.action === 'reject'
+          ? 'rejected'
+          : 'revoked'
+
+    if (!currentStatus || !canRoleReviewVerification(guard.role, currentStatus, targetStatus)) {
+      return NextResponse.json(
+        { error: `Illegal verification transition from '${verification.verification_status}' to '${targetStatus}'` },
+        { status: 409 }
+      )
     }
 
-    // Update verification
-    const updateData: any = {
-      verified_by: user.id,
+    const dbNextStatus = toDatabaseVerificationStatus(targetStatus)
+    const updateData: Record<string, unknown> = {
+      verified_by: guard.clerkUserId,
       verification_date: new Date().toISOString(),
+      verification_status: dbNextStatus,
     }
 
-    if (validatedData.action === 'approve') {
-      updateData.verification_status = 'verified'
-      if (validatedData.expiry_date) {
-        updateData.expiry_date = validatedData.expiry_date
-      }
-    } else {
-      updateData.verification_status = 'rejected'
+    if (targetStatus === 'approved' && validatedData.expiry_date) {
+      updateData.expiry_date = validatedData.expiry_date
+    } else if (targetStatus === 'rejected') {
       updateData.rejection_reason = validatedData.rejection_reason || 'Verification rejected by admin'
+    } else if (targetStatus === 'revoked') {
+      updateData.rejection_reason = validatedData.rejection_reason || 'Verification revoked by admin'
     }
 
-    const { data: updatedVerification, error: updateError } = await supabase
+    // Atomic compare-and-swap precondition prevents conflicting double-review races
+    const { data: updatedVerification, error: updateError } = await guard.supabase
       .from('professional_verifications')
       .update(updateData)
       .eq('id', verificationId)
+      .eq('verification_status', verification.verification_status)
       .select()
       .single()
 
-    if (updateError) {
-      console.error('Update error:', updateError)
-      return NextResponse.json({ error: 'Failed to update verification' }, { status: 500 })
+    if (updateError || !updatedVerification) {
+      return NextResponse.json(
+        { error: 'Verification was already reviewed concurrently' },
+        { status: 409 }
+      )
     }
 
-    // Update user profile if approved
-    if (validatedData.action === 'approve') {
-      await supabase
-        .from('user_profiles')
-        .update({ is_professional: true })
+    if (targetStatus === 'approved') {
+      await guard.supabase
+        .from('profiles')
+        .update({ user_type: 'professional', updated_at: new Date().toISOString() })
+        .eq('id', verification.user_id)
+    } else if (targetStatus === 'revoked') {
+      await guard.supabase
+        .from('profiles')
+        .update({ user_type: 'patient', updated_at: new Date().toISOString() })
         .eq('id', verification.user_id)
     }
 
-    // Log activity
-    await supabase.rpc('log_verification_activity', {
-      p_verification_id: verificationId,
-      p_action: validatedData.action === 'approve' ? 'approved' : 'rejected',
-      p_details: {
-        reviewed_by: user.id,
-        rejection_reason: validatedData.rejection_reason,
-        expiry_date: validatedData.expiry_date,
-      }
-    })
+    await guard.supabase
+      .rpc('log_verification_activity', {
+        p_verification_id: verificationId,
+        p_action: targetStatus,
+        p_details: {
+          reviewed_by: guard.clerkUserId,
+          rejection_reason: validatedData.rejection_reason,
+          expiry_date: validatedData.expiry_date,
+        },
+      })
+      .then(undefined, () => {})
 
-    // Send email notification
-    if (verification.user_profiles?.email) {
-      if (validatedData.action === 'approve') {
+    const userEmail = (verification as any).user_profiles?.email
+    const userName = (verification as any).user_profiles?.name || verification.full_name
+    if (userEmail) {
+      if (targetStatus === 'approved') {
         await sendVerificationApprovedEmail({
-          to: verification.user_profiles.email,
-          name: verification.user_profiles.name || verification.full_name,
+          to: userEmail,
+          name: userName,
           gdcNumber: verification.gdc_number,
-          expiryDate: validatedData.expiry_date
-        })
-      } else {
+          expiryDate: validatedData.expiry_date,
+        }).catch(() => {})
+      } else if (targetStatus === 'rejected') {
         await sendVerificationRejectedEmail({
-          to: verification.user_profiles.email,
-          name: verification.user_profiles.name || verification.full_name,
+          to: userEmail,
+          name: userName,
           gdcNumber: verification.gdc_number,
-          rejectionReason: validatedData.rejection_reason || 'Please check your submission details and try again.'
-        })
+          rejectionReason: validatedData.rejection_reason || 'Please check your submission details and try again.',
+        }).catch(() => {})
       }
     }
-    
-    return NextResponse.json({ 
+
+    return NextResponse.json({
       verification: updatedVerification,
-      message: `Verification ${validatedData.action === 'approve' ? 'approved' : 'rejected'} successfully`
+      message: `Verification ${targetStatus} successfully`,
     })
   } catch (error) {
-    if (error instanceof z.ZodError) {
-      return NextResponse.json({ error: error.errors[0].message }, { status: 400 })
-    }
-    console.error('Review error:', error)
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+    return handleBoundaryError(error, 'admin-verification-review')
   }
 }
 
-// Handle OPTIONS requests for CORS
 export async function OPTIONS(request: NextRequest) {
-  return new NextResponse(null, {
-    status: 200,
-    headers: {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-CSRF-Token, X-Requested-With, Clerk-Backend-API-URL, Clerk-Frontend-API-URL',
-      'Access-Control-Allow-Credentials': 'true',
-      'Access-Control-Max-Age': '86400',
-    }
-  })
+  return handleCorsPreflight(request, ['POST', 'OPTIONS'])
 }

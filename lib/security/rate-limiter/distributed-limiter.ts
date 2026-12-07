@@ -30,6 +30,9 @@ export class DistributedRateLimitStore implements RateLimitStore {
     const resetTime = (window + 1) * this.windowMs
 
     try {
+      if (!redis) {
+        return this.incrementMemory(key)
+      }
       // Use Redis pipeline for atomic operations
       const pipeline = redis.pipeline()
       
@@ -66,6 +69,7 @@ export class DistributedRateLimitStore implements RateLimitStore {
     const window = Math.floor(Date.now() / this.windowMs)
     
     try {
+      if (!redis) return
       await redis.decr(`${fullKey}:${window}`)
     } catch (error) {
       console.error('Redis decrement error:', error)
@@ -77,6 +81,7 @@ export class DistributedRateLimitStore implements RateLimitStore {
     const window = Math.floor(Date.now() / this.windowMs)
     
     try {
+      if (!redis) return
       await redis.del(`${fullKey}:${window}`, `${fullKey}:${window - 1}`)
     } catch (error) {
       console.error('Redis reset error:', error)
@@ -85,6 +90,7 @@ export class DistributedRateLimitStore implements RateLimitStore {
 
   async resetAll(): Promise<void> {
     try {
+      if (!redis) return
       // Get all rate limit keys
       const keys = await redis.keys(`${this.prefix}*`)
       if (keys.length > 0) {

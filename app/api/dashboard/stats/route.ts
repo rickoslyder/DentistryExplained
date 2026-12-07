@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { handleCorsPreflight } from '@/lib/primitives/api-boundary'
 import { withAuth } from '@/lib/api-middleware'
 import { mapDatabaseError } from '@/lib/api-errors'
 import { supabaseAdmin } from '@/lib/supabase'
@@ -60,7 +61,7 @@ const getDashboardStatsHandler = withAuth(async (request: NextRequest, context) 
 
     // Get unique recent articles
     const uniqueArticles = new Map()
-    recentReading?.forEach(item => {
+    recentReading?.forEach((item: any) => {
       if (!uniqueArticles.has(item.article_slug)) {
         uniqueArticles.set(item.article_slug, {
           slug: item.article_slug,
@@ -73,7 +74,7 @@ const getDashboardStatsHandler = withAuth(async (request: NextRequest, context) 
 
     // Professional stats if applicable
     let professionalStats = null
-    if (userProfile.userType === 'professional') {
+    if (userProfile.user_type === 'professional') {
       // Get verification status
       const { data: verification } = await supabaseAdmin
         .from('professional_verifications')
@@ -127,14 +128,5 @@ export const GET = getDashboardStatsHandler
 
 // Handle OPTIONS requests for CORS
 export async function OPTIONS(request: NextRequest) {
-  return new NextResponse(null, {
-    status: 200,
-    headers: {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-CSRF-Token, X-Requested-With, Clerk-Backend-API-URL, Clerk-Frontend-API-URL',
-      'Access-Control-Allow-Credentials': 'true',
-      'Access-Control-Max-Age': '86400',
-    }
-  })
+  return handleCorsPreflight(request, ['GET', 'OPTIONS'])
 }

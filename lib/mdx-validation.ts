@@ -49,11 +49,12 @@ export function validateMDX(content: string): ValidationResult {
     
     // Check for MDX component usage
     const componentPattern = /<(\/?)?([A-Z][a-zA-Z]*)(.*?)(\/?)?>/g
-    let match
+    let match: RegExpExecArray | null
     
     while ((match = componentPattern.exec(line)) !== null) {
       const [fullMatch, closingSlash, componentName, attributes, selfClosingSlash] = match
-      const column = match.index + 1
+      const matchIndex = match.index
+      const column = matchIndex + 1
       
       if (closingSlash) {
         // Closing tag
@@ -97,7 +98,7 @@ export function validateMDX(content: string): ValidationResult {
                 suggestion: `Add ${reqProp}={...} to the component`,
                 quickFix: {
                   text: ` ${reqProp}={}`,
-                  range: { start: match.index + fullMatch.length - 1, end: match.index + fullMatch.length - 1 }
+                  range: { start: matchIndex + fullMatch.length - 1, end: matchIndex + fullMatch.length - 1 }
                 }
               })
             }

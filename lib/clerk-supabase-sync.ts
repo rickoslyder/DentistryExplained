@@ -1,13 +1,10 @@
 import { supabaseAdmin } from './supabase'
-import { Database } from '../types/database'
+import type { Database } from '../types/database'
 
 type Profile = Database['public']['Tables']['profiles']['Row']
 type ProfileInsert = Database['public']['Tables']['profiles']['Insert']
 
-/**
- * Sync user profile with Supabase when they sign up or update their profile
- */
-export async function syncUserProfile(clerkUser: {
+export interface ClerkSyncUserInput {
   id: string
   emailAddresses: Array<{ emailAddress: string }>
   firstName?: string | null
@@ -15,58 +12,93 @@ export async function syncUserProfile(clerkUser: {
   imageUrl?: string | null
   publicMetadata?: {
     userType?: 'patient' | 'professional'
-    role?: 'user' | 'admin' | 'editor'
+    role?: 'user' | 'admin' | 'editor' | 'moderator'
   }
-}) {
+}
+
+/**
+ * Pure helper constructing the non-privileged update payload for existing profiles.
+ * Security invariant (C-2): Supabase `profiles.role` and `profiles.user_type` are the
+ * sole authoritative privilege source. Clerk `user.updated` webhooks MUST NEVER overwrite
+ * or escalate `role` or `user_type` on existing profiles.
+ */
+export function buildExistingProfileSyncUpdate(
+  clerkUser: ClerkSyncUserInput,
+  nowIso: string = new Date().toISOString()
+) {
+  const email = clerkUser.emailAddresses[0]?.emailAddress
+  if (!email) {
+    throw new Error('User must have an email address')
+  }
+
+  return {
+    email,
+    first_name: clerkUser.firstName ?? null,
+    last_name: clerkUser.lastName ?? null,
+    avatar_url: clerkUser.imageUrl ?? null,
+    updated_at: nowIso,
+  }
+}
+
+/**
+ * Pure helper constructing the least-privilege insert payload for brand-new profiles.
+ * Never trusts Clerk `publicMetadata.role` to grant admin/editor/moderator roles.
+ */
+export function buildNewProfileSyncInsert(clerkUser: ClerkSyncUserInput): ProfileInsert {
+  const email = clerkUser.emailAddresses[0]?.emailAddress
+  if (!email) {
+    throw new Error('User must have an email address')
+  }
+
+  return {
+    clerk_id: clerkUser.id,
+    email,
+    user_type: 'patient',
+    role: 'user',
+    first_name: clerkUser.firstName ?? null,
+    last_name: clerkUser.lastName ?? null,
+    avatar_url: clerkUser.imageUrl ?? null,
+  }
+}
+
+/**
+ * Sync user profile with Supabase when they sign up or update their profile.
+ * Never overwrites authoritative Supabase `role` or `user_type` from Clerk metadata.
+ */
+export async function syncUserProfile(
+  clerkUser: ClerkSyncUserInput,
+  dbClient: typeof supabaseAdmin = supabaseAdmin
+) {
   try {
     const email = clerkUser.emailAddresses[0]?.emailAddress
     if (!email) {
       throw new Error('User must have an email address')
     }
 
-    const userType = clerkUser.publicMetadata?.userType || 'patient'
-    const role = clerkUser.publicMetadata?.role || 'user'
-
-    const profileData: ProfileInsert = {
-      clerk_id: clerkUser.id,
-      email,
-      user_type: userType,
-      role,
-      first_name: clerkUser.firstName,
-      last_name: clerkUser.lastName,
-      avatar_url: clerkUser.imageUrl,
-    }
-
     // Check if user already exists
-    const { data: existingProfile } = await supabaseAdmin
+    const { data: existingProfile } = await dbClient
       .from('profiles')
-      .select('*')
+      .select('id, clerk_id, role, user_type')
       .eq('clerk_id', clerkUser.id)
       .single()
 
     if (existingProfile) {
-      // Update existing profile
-      const { error } = await supabaseAdmin
+      // Only sync non-privileged identity fields; NEVER touch role or user_type
+      const safeUpdate = buildExistingProfileSyncUpdate(clerkUser)
+      const { error } = await dbClient
         .from('profiles')
-        .update({
-          email: profileData.email,
-          user_type: profileData.user_type,
-          role: profileData.role,
-          first_name: profileData.first_name,
-          last_name: profileData.last_name,
-          avatar_url: profileData.avatar_url,
-          updated_at: new Date().toISOString(),
-        })
+        .update(safeUpdate)
         .eq('clerk_id', clerkUser.id)
 
       if (error) {
         throw error
       }
 
-      console.log('User profile updated:', clerkUser.id)
+      console.log('User profile updated (identity fields only):', clerkUser.id)
     } else {
-      // Create new profile
-      const { error } = await supabaseAdmin
+      // Create new profile with least privilege (patient / user)
+      const profileData = buildNewProfileSyncInsert(clerkUser)
+      const { error } = await dbClient
         .from('profiles')
         .insert([profileData])
 
@@ -77,7 +109,7 @@ export async function syncUserProfile(clerkUser: {
       console.log('User profile created:', clerkUser.id)
 
       // Create default user preferences
-      await createDefaultUserPreferences(clerkUser.id)
+      await createDefaultUserPreferences(clerkUser.id, dbClient)
     }
 
     return { success: true }
@@ -90,10 +122,13 @@ export async function syncUserProfile(clerkUser: {
 /**
  * Create default user preferences for new users
  */
-async function createDefaultUserPreferences(clerkId: string) {
+async function createDefaultUserPreferences(
+  clerkId: string,
+  dbClient: typeof supabaseAdmin = supabaseAdmin
+) {
   try {
     // Get the user's database ID
-    const { data: profile } = await supabaseAdmin
+    const { data: profile } = await dbClient
       .from('profiles')
       .select('id')
       .eq('clerk_id', clerkId)
@@ -103,7 +138,7 @@ async function createDefaultUserPreferences(clerkId: string) {
       throw new Error('Profile not found')
     }
 
-    const { error } = await supabaseAdmin
+    const { error } = await dbClient
       .from('user_preferences')
       .insert([
         {
@@ -131,9 +166,12 @@ async function createDefaultUserPreferences(clerkId: string) {
 /**
  * Delete user profile when they delete their account
  */
-export async function deleteUserProfile(clerkId: string) {
+export async function deleteUserProfile(
+  clerkId: string,
+  dbClient: typeof supabaseAdmin = supabaseAdmin
+) {
   try {
-    const { error } = await supabaseAdmin
+    const { error } = await dbClient
       .from('profiles')
       .delete()
       .eq('clerk_id', clerkId)
@@ -153,9 +191,12 @@ export async function deleteUserProfile(clerkId: string) {
 /**
  * Get user profile from Supabase
  */
-export async function getUserProfile(clerkId: string): Promise<Profile | null> {
+export async function getUserProfile(
+  clerkId: string,
+  dbClient: typeof supabaseAdmin = supabaseAdmin
+): Promise<Profile | null> {
   try {
-    const { data, error } = await supabaseAdmin
+    const { data, error } = await dbClient
       .from('profiles')
       .select('*')
       .eq('clerk_id', clerkId)

@@ -81,7 +81,9 @@ export function SearchResults({
             <h3 className="font-medium text-sm">
               Web Search Results
               {isCached && (
-                <Database className="inline-block ml-2 h-3 w-3 text-gray-500" title="Cached results" />
+                <span title="Cached results" className="inline-block ml-2">
+                  <Database className="h-3 w-3 text-gray-500" />
+                </span>
               )}
             </h3>
             <p className="text-xs text-gray-600">

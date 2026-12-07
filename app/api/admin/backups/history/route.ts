@@ -1,9 +1,14 @@
+import { requireAdminAction } from '@/lib/primitives/auth-guard'
+import { handleCorsPreflight } from '@/lib/primitives/api-boundary'
 import { NextRequest, NextResponse } from 'next/server'
 import { auth } from '@clerk/nextjs/server'
 import { createServerSupabaseClient } from '@/lib/supabase-auth'
 import { subDays } from 'date-fns'
 
 export async function GET(request: NextRequest) {
+  const _adminGuard = await requireAdminAction('manage_settings')
+  if (!_adminGuard.ok) return _adminGuard.response
+
   try {
     const { userId } = await auth()
     
@@ -26,7 +31,7 @@ export async function GET(request: NextRequest) {
     
     // For now, return empty backup history since backup functionality isn't implemented
     // In a real implementation, this would fetch from a backups table
-    const mockBackups = []
+    const mockBackups: Array<{ created_at: string; status: string }> = []
     
     // Calculate stats
     const thirtyDaysAgo = subDays(new Date(), 30)
@@ -53,14 +58,5 @@ export async function GET(request: NextRequest) {
 
 // Handle OPTIONS requests for CORS
 export async function OPTIONS(request: NextRequest) {
-  return new NextResponse(null, {
-    status: 200,
-    headers: {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-      'Access-Control-Allow-Credentials': 'true',
-      'Access-Control-Max-Age': '86400',
-    }
-  })
+  return handleCorsPreflight(request, ["GET","OPTIONS"])
 }

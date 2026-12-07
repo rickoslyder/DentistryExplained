@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { validateCSRF } from '@/lib/csrf'
 import { ApiErrors, getRequestId } from '@/lib/api-errors'
-import { MiddlewareFunction } from './types'
+
+type MiddlewareFunction = <T extends (...args: any[]) => any>(handler: T) => (request: NextRequest, context: any) => Promise<NextResponse>
 
 /**
  * CSRF protection middleware

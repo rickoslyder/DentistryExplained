@@ -208,7 +208,7 @@ export async function GET(request: NextRequest) {
         distance: calculateDistance(lat, lng, service.latitude, service.longitude),
         openNow: isServiceOpen(service.openingHours),
       }))
-      .filter(service => service.distance! <= radius)
+      .filter(service => service.distance! <= (radius ?? 10))
       .sort((a, b) => a.distance! - b.distance!)
     
     // Add estimated wait times for emergency services (mock data)

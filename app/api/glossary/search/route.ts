@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createServerSupabaseClient } from '@/lib/supabase-auth'
 import { ApiErrors, validateQueryParams, mapDatabaseError } from '@/lib/api-errors'
 import { withOptionalAuth, withRateLimit, compose } from '@/lib/api-middleware'
+import { buildSafePostgrestIlikeOr } from '@/lib/primitives/sanitize'
 import { z } from 'zod'
 
 // Schema for glossary search
@@ -53,10 +54,20 @@ const glossarySearchHandler = compose(
     
     // Fallback to basic search if full-text search fails
     try {
+      const safeOr = buildSafePostgrestIlikeOr(['term', 'definition'], query)
+      if (!safeOr) {
+        return NextResponse.json({
+          terms: [],
+          query,
+          total: 0,
+          searchType: 'fallback',
+          requestId: context.requestId,
+        })
+      }
       const { data: fallbackTerms, error: fallbackError, count } = await supabase
         .from('glossary_terms')
         .select('*, count:id.count()', { count: 'exact', head: false })
-        .or(`term.ilike.%${query}%,definition.ilike.%${query}%`)
+        .or(safeOr)
         .order('term', { ascending: true })
         .limit(50)
       

@@ -291,7 +291,7 @@ export function ChatPanel({ isOpen, onClose, pageContext }: ChatPanelProps) {
                   onQuickAction={handleQuickAction}
                   onFollowUpQuestion={handleSuggestedQuestion}
                   isLoading={isLoading}
-                  showFollowUp={user?.unsafeMetadata?.settings?.aiAssistant?.autoSuggestFollowUp !== false}
+                  showFollowUp={(user?.unsafeMetadata as any)?.settings?.aiAssistant?.autoSuggestFollowUp !== false}
                   lastUserMessage={lastUserMsg?.content}
                 />
               )

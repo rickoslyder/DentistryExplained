@@ -7,7 +7,7 @@ const getProfessionalStatsHandler = withAuth(async (request: NextRequest, contex
   const { userProfile } = context
 
   // Check if user is professional
-  if (userProfile.userType !== 'professional') {
+  if (userProfile.user_type !== 'professional') {
     return NextResponse.json(
       { error: 'Access denied. Professional account required.' },
       { status: 403 }

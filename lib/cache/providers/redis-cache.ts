@@ -26,6 +26,10 @@ interface RedisMetadata {
   createdAt?: number
 }
 
+function getErrMsg(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
 export class RedisCacheProvider extends BaseCacheProvider {
   name = 'redis'
   private redis: Redis
@@ -51,7 +55,7 @@ export class RedisCacheProvider extends BaseCacheProvider {
       })
     } catch (error) {
       throw new CacheConnectionError(
-        `Failed to initialize Redis client: ${error.message}`,
+        `Failed to initialize Redis client: ${getErrMsg(error)}`,
         this.name
       )
     }
@@ -70,7 +74,7 @@ export class RedisCacheProvider extends BaseCacheProvider {
       await this.redis.ping()
     } catch (error) {
       throw new CacheConnectionError(
-        `Redis connection failed: ${error.message}`,
+        `Redis connection failed: ${getErrMsg(error)}`,
         this.name
       )
     }
@@ -79,7 +83,7 @@ export class RedisCacheProvider extends BaseCacheProvider {
   protected async _get<T>(key: string): Promise<T | null> {
     return this.circuitBreaker.execute(async () => {
       try {
-        const [value, metadata] = await Promise.all([
+        const [value] = await Promise.all([
           this.redis.get(key),
           this.redis.hgetall(`${key}:meta`)
         ])
@@ -90,7 +94,7 @@ export class RedisCacheProvider extends BaseCacheProvider {
 
         return deserialize<T>(value as string)
       } catch (error) {
-        if (error.message?.includes('timeout')) {
+        if (getErrMsg(error).includes('timeout')) {
           throw new CacheTimeoutError(
             `Redis get timeout for key ${key}`,
             this.name,
@@ -103,7 +107,7 @@ export class RedisCacheProvider extends BaseCacheProvider {
   }
 
   protected async _set<T>(key: string, value: T, ttl?: number): Promise<void> {
-    return this.circuitBreaker.execute(async () => {
+    await this.circuitBreaker.execute(async () => {
       try {
         const serialized = serialize(value)
         const size = calculateSize(serialized)
@@ -131,14 +135,14 @@ export class RedisCacheProvider extends BaseCacheProvider {
 
         await pipe.exec()
       } catch (error) {
-        if (error.message?.includes('timeout')) {
+        if (getErrMsg(error).includes('timeout')) {
           throw new CacheTimeoutError(
             `Redis set timeout for key ${key}`,
             this.name,
             'set'
           )
         }
-        if (error.message?.includes('serialize')) {
+        if (getErrMsg(error).includes('serialize')) {
           throw new CacheSerializationError(
             `Failed to serialize value for key ${key}`,
             this.name
@@ -150,7 +154,7 @@ export class RedisCacheProvider extends BaseCacheProvider {
   }
 
   protected async _delete(key: string): Promise<boolean> {
-    return this.circuitBreaker.execute(async () => {
+    return (await this.circuitBreaker.execute(async () => {
       try {
         const pipe = this.redis.pipeline()
         pipe.del(key)
@@ -160,7 +164,7 @@ export class RedisCacheProvider extends BaseCacheProvider {
         const results = await pipe.exec()
         return results[0] === 1
       } catch (error) {
-        if (error.message?.includes('timeout')) {
+        if (getErrMsg(error).includes('timeout')) {
           throw new CacheTimeoutError(
             `Redis delete timeout for key ${key}`,
             this.name,
@@ -169,16 +173,16 @@ export class RedisCacheProvider extends BaseCacheProvider {
         }
         throw error
       }
-    })
+    })) ?? false
   }
 
   protected async _exists(key: string): Promise<boolean> {
-    return this.circuitBreaker.execute(async () => {
+    return (await this.circuitBreaker.execute(async () => {
       try {
         const exists = await this.redis.exists(key)
         return exists === 1
       } catch (error) {
-        if (error.message?.includes('timeout')) {
+        if (getErrMsg(error).includes('timeout')) {
           throw new CacheTimeoutError(
             `Redis exists timeout for key ${key}`,
             this.name,
@@ -187,18 +191,18 @@ export class RedisCacheProvider extends BaseCacheProvider {
         }
         throw error
       }
-    })
+    })) ?? false
   }
 
   protected async _clear(): Promise<void> {
-    return this.circuitBreaker.execute(async () => {
+    await this.circuitBreaker.execute(async () => {
       try {
         // Get all keys with our prefix
         const pattern = this.namespace 
           ? `${this.keyPrefix}:${this.namespace}:*`
           : `${this.keyPrefix}:*`
         
-        let cursor = 0
+        let cursor: string = '0'
         const keysToDelete: string[] = []
 
         // Scan in batches
@@ -208,9 +212,9 @@ export class RedisCacheProvider extends BaseCacheProvider {
             count: 1000
           })
           
-          cursor = newCursor
+          cursor = String(newCursor)
           keysToDelete.push(...keys)
-        } while (cursor !== 0)
+        } while (cursor !== '0')
 
         // Delete in batches
         if (keysToDelete.length > 0) {
@@ -220,7 +224,7 @@ export class RedisCacheProvider extends BaseCacheProvider {
           }
         }
       } catch (error) {
-        if (error.message?.includes('timeout')) {
+        if (getErrMsg(error).includes('timeout')) {
           throw new CacheTimeoutError(
             'Redis clear timeout',
             this.name,
@@ -233,12 +237,12 @@ export class RedisCacheProvider extends BaseCacheProvider {
   }
 
   protected async _size(): Promise<number> {
-    return this.circuitBreaker.execute(async () => {
+    return (await this.circuitBreaker.execute(async () => {
       try {
         const info = await this.redis.dbsize()
         return info
       } catch (error) {
-        if (error.message?.includes('timeout')) {
+        if (getErrMsg(error).includes('timeout')) {
           throw new CacheTimeoutError(
             'Redis size timeout',
             this.name,
@@ -247,18 +251,18 @@ export class RedisCacheProvider extends BaseCacheProvider {
         }
         throw error
       }
-    })
+    })) ?? 0
   }
 
   protected async _keys(pattern?: string): Promise<string[]> {
-    return this.circuitBreaker.execute(async () => {
+    return (await this.circuitBreaker.execute(async () => {
       try {
         const searchPattern = pattern 
           ? `${this.getFullKey(pattern)}*`
           : `${this.keyPrefix}:*`
         
         const keys: string[] = []
-        let cursor = 0
+        let cursor: string = '0'
 
         do {
           const [newCursor, batch] = await this.redis.scan(cursor, {
@@ -266,13 +270,13 @@ export class RedisCacheProvider extends BaseCacheProvider {
             count: 1000
           })
           
-          cursor = newCursor
+          cursor = String(newCursor)
           keys.push(...batch)
-        } while (cursor !== 0)
+        } while (cursor !== '0')
 
         return keys
       } catch (error) {
-        if (error.message?.includes('timeout')) {
+        if (getErrMsg(error).includes('timeout')) {
           throw new CacheTimeoutError(
             'Redis keys timeout',
             this.name,
@@ -281,16 +285,16 @@ export class RedisCacheProvider extends BaseCacheProvider {
         }
         throw error
       }
-    })
+    })) ?? []
   }
 
   protected async _ttl(key: string): Promise<number> {
-    return this.circuitBreaker.execute(async () => {
+    return (await this.circuitBreaker.execute(async () => {
       try {
         const ttl = await this.redis.ttl(key)
         return ttl
       } catch (error) {
-        if (error.message?.includes('timeout')) {
+        if (getErrMsg(error).includes('timeout')) {
           throw new CacheTimeoutError(
             `Redis ttl timeout for key ${key}`,
             this.name,
@@ -299,11 +303,11 @@ export class RedisCacheProvider extends BaseCacheProvider {
         }
         throw error
       }
-    })
+    })) ?? -1
   }
 
   protected async _expire(key: string, seconds: number): Promise<boolean> {
-    return this.circuitBreaker.execute(async () => {
+    return (await this.circuitBreaker.execute(async () => {
       try {
         const result = await this.redis.expire(key, seconds)
         
@@ -313,7 +317,7 @@ export class RedisCacheProvider extends BaseCacheProvider {
         
         return result === 1
       } catch (error) {
-        if (error.message?.includes('timeout')) {
+        if (getErrMsg(error).includes('timeout')) {
           throw new CacheTimeoutError(
             `Redis expire timeout for key ${key}`,
             this.name,
@@ -322,14 +326,14 @@ export class RedisCacheProvider extends BaseCacheProvider {
         }
         throw error
       }
-    })
+    })) ?? false
   }
 
   // Override batch operations for better performance
   async mget<T>(keys: string[]): Promise<(T | null)[]> {
     if (keys.length === 0) return []
 
-    return this.circuitBreaker.execute(async () => {
+    return (await this.circuitBreaker.execute(async () => {
       try {
         const fullKeys = keys.map(key => this.getFullKey(key))
         const values = await this.redis.mget(...fullKeys)
@@ -348,7 +352,7 @@ export class RedisCacheProvider extends BaseCacheProvider {
           }
         })
       } catch (error) {
-        if (error.message?.includes('timeout')) {
+        if (getErrMsg(error).includes('timeout')) {
           throw new CacheTimeoutError(
             'Redis mget timeout',
             this.name,
@@ -357,13 +361,13 @@ export class RedisCacheProvider extends BaseCacheProvider {
         }
         throw error
       }
-    })
+    })) ?? keys.map(() => null)
   }
 
   async mset(items: Array<{ key: string; value: any; options?: any }>): Promise<void> {
     if (items.length === 0) return
 
-    return this.circuitBreaker.execute(async () => {
+    await this.circuitBreaker.execute(async () => {
       try {
         const pipe = this.redis.pipeline()
         
@@ -397,7 +401,7 @@ export class RedisCacheProvider extends BaseCacheProvider {
           this.monitor.recordSet(fullKey, calculateSize(item.value), 0)
         }
       } catch (error) {
-        if (error.message?.includes('timeout')) {
+        if (getErrMsg(error).includes('timeout')) {
           throw new CacheTimeoutError(
             'Redis mset timeout',
             this.name,
@@ -416,7 +420,7 @@ export class RedisCacheProvider extends BaseCacheProvider {
     const pipe = this.redis.pipeline()
     
     // Store tags for the key
-    pipe.sadd(`${key}:tags`, ...tags)
+    pipe.sadd(`${key}:tags`, tags[0]!, ...tags.slice(1))
     
     // Add key to tag indexes
     for (const tag of tags) {
@@ -440,7 +444,7 @@ export class RedisCacheProvider extends BaseCacheProvider {
   async taggedGet(tags: string[]): Promise<CacheItem[]> {
     if (tags.length === 0) return []
 
-    return this.circuitBreaker.execute(async () => {
+    return (await this.circuitBreaker.execute(async () => {
       try {
         // Get all keys for the tags
         const tagKeys = tags.map(tag => `tag:${tag}`)
@@ -462,14 +466,14 @@ export class RedisCacheProvider extends BaseCacheProvider {
         for (const key of allKeys) {
           const value = await this._get(key)
           if (value !== null) {
-            const metadata = await this.redis.hgetall(`${key}:meta`)
+            const metadata = (await this.redis.hgetall(`${key}:meta`)) as Record<string, string> | null
             const tags = await this.getTags(key)
             
             items.push({
               key: key.replace(`${this.keyPrefix}:`, ''),
               value,
               tags,
-              createdAt: parseInt(metadata.createdAt || '0'),
+              createdAt: parseInt(metadata?.createdAt || '0'),
               ttl: await this._ttl(key)
             })
           }
@@ -477,7 +481,7 @@ export class RedisCacheProvider extends BaseCacheProvider {
         
         return items
       } catch (error) {
-        if (error.message?.includes('timeout')) {
+        if (getErrMsg(error).includes('timeout')) {
           throw new CacheTimeoutError(
             'Redis taggedGet timeout',
             this.name,
@@ -486,7 +490,7 @@ export class RedisCacheProvider extends BaseCacheProvider {
         }
         throw error
       }
-    })
+    })) ?? []
   }
 
   async taggedDelete(tags: string[]): Promise<number> {

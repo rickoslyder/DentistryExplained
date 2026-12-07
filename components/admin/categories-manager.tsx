@@ -349,7 +349,7 @@ export function CategoriesManager({ initialCategories }: CategoriesManagerProps)
                             <DropdownMenuItem
                               onClick={() => handleDelete(category.id)}
                               className="text-red-600"
-                              disabled={category.article_count && category.article_count > 0}
+                              disabled={Boolean(category.article_count && category.article_count > 0)}
                             >
                               <Trash className="w-4 h-4 mr-2" />
                               Delete

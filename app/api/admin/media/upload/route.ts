@@ -1,134 +1,106 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { auth } from '@clerk/nextjs/server'
-import { createServerSupabaseClient } from '@/lib/supabase-auth'
-import { randomUUID } from 'crypto'
+import { randomUUID } from 'node:crypto'
+import { requireAdminAction } from '@/lib/primitives/auth-guard'
+import {
+  handleBoundaryError,
+  handleCorsPreflight,
+  readBoundedFormData,
+} from '@/lib/primitives/api-boundary'
+import {
+  sanitizeContentDispositionFilename,
+  validateMediaUpload,
+} from '@/lib/primitives/sanitize'
+import { SECURITY_LIMITS } from '@/lib/state/security-policy'
 import { logActivity, ActivityMetadata } from '@/lib/activity-logger'
 
-const MAX_FILE_SIZE = 10 * 1024 * 1024 // 10MB
-const ALLOWED_MIME_TYPES = [
-  'image/jpeg', 
-  'image/png', 
-  'image/gif', 
-  'image/webp',
-  'application/pdf'
-]
-
-// POST /api/admin/media/upload - Upload media file
+// POST /api/admin/media/upload - Upload media file with magic-byte verification
 export async function POST(request: NextRequest) {
   try {
-    const { userId } = await auth()
-    if (!userId) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
+    const guard = await requireAdminAction('manage_media')
+    if (!guard.ok) return guard.response
 
-    const supabase = await createServerSupabaseClient()
-    
-    // Check admin access
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('role, id')
-      .eq('clerk_id', userId)
-      .single()
-    
-    if (!profile || !['admin', 'editor'].includes(profile.role || '')) {
-      return NextResponse.json({ error: 'Access denied' }, { status: 403 })
-    }
+    const formData = await readBoundedFormData(
+      request,
+      SECURITY_LIMITS.mediaUploadBytes + 1024 * 64
+    )
+    const file = formData.get('file')
 
-    // Parse form data
-    const formData = await request.formData()
-    const file = formData.get('file') as File
-    
-    if (!file) {
+    if (!(file instanceof File)) {
       return NextResponse.json({ error: 'No file provided' }, { status: 400 })
     }
-    
-    // Validate file size
-    if (file.size > MAX_FILE_SIZE) {
+
+    if (file.size > SECURITY_LIMITS.mediaUploadBytes) {
       return NextResponse.json(
         { error: 'File too large. Maximum size is 10MB' },
-        { status: 400 }
+        { status: 413 }
       )
     }
-    
-    // Validate file type
-    if (!ALLOWED_MIME_TYPES.includes(file.type)) {
+
+    const buffer = new Uint8Array(await file.arrayBuffer())
+    const validation = validateMediaUpload({
+      bytes: buffer,
+      declaredMime: file.type,
+      originalName: file.name,
+      maxBytes: SECURITY_LIMITS.mediaUploadBytes,
+    })
+
+    if (!validation.valid) {
       return NextResponse.json(
-        { error: `Unsupported file type: ${file.type}` },
-        { status: 400 }
+        { error: validation.reason },
+        { status: validation.status }
       )
     }
-    
-    // Generate unique filename
-    const fileExt = file.name.substring(file.name.lastIndexOf('.'))
-    const fileName = `${randomUUID()}${fileExt}`
-    
-    // Convert file to buffer
-    const arrayBuffer = await file.arrayBuffer()
-    const buffer = new Uint8Array(arrayBuffer)
-    
-    // Upload to Supabase Storage
-    const { data: uploadData, error: uploadError } = await supabase.storage
+
+    // Always derive extension from verified canonical MIME (never trust client filename extension)
+    const fileName = `${randomUUID()}${validation.canonicalExtension}`
+    const safeOriginalName = sanitizeContentDispositionFilename(file.name)
+
+    const { error: uploadError } = await guard.supabase.storage
       .from('media')
       .upload(fileName, buffer, {
-        contentType: file.type,
+        contentType: validation.mime,
         upsert: false,
         metadata: {
-          originalName: file.name,
-          uploadedBy: userId,
-          mimetype: file.type,
-          size: file.size
-        }
+          originalName: safeOriginalName,
+          uploadedBy: guard.clerkUserId,
+          mimetype: validation.mime,
+          size: buffer.byteLength,
+        },
       })
-    
+
     if (uploadError) {
-      console.error('Upload error:', uploadError)
+      console.error('Upload error:', uploadError.message)
       return NextResponse.json(
         { error: 'Failed to upload file' },
         { status: 500 }
       )
     }
-    
-    // Get public URL
-    const { data: { publicUrl } } = supabase.storage
+
+    const { data: { publicUrl } } = guard.supabase.storage
       .from('media')
       .getPublicUrl(fileName)
-    
-    // Log the upload
+
     await logActivity({
-      userId: profile.id,
+      userId: guard.profileId,
       action: 'upload',
       resourceType: 'media',
       resourceId: fileName,
-      resourceName: file.name,
-      metadata: ActivityMetadata.fileUpload(file.name, file.size, file.type)
-    })
-    
+      resourceName: safeOriginalName,
+      metadata: ActivityMetadata.fileUpload(safeOriginalName, buffer.byteLength, validation.mime),
+    }).catch(() => {})
+
     return NextResponse.json({
       fileName,
       url: publicUrl,
-      type: file.type,
-      size: file.size,
-      message: 'File uploaded successfully'
+      type: validation.mime,
+      size: buffer.byteLength,
+      message: 'File uploaded successfully',
     })
   } catch (error) {
-    console.error('Media upload error:', error)
-    return NextResponse.json(
-      { error: 'Internal server error' },
-      { status: 500 }
-    )
+    return handleBoundaryError(error, 'admin-media-upload')
   }
 }
 
-// Handle OPTIONS requests for CORS
 export async function OPTIONS(request: NextRequest) {
-  return new NextResponse(null, {
-    status: 200,
-    headers: {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-CSRF-Token, X-Requested-With, Clerk-Backend-API-URL, Clerk-Frontend-API-URL',
-      'Access-Control-Allow-Credentials': 'true',
-      'Access-Control-Max-Age': '86400',
-    }
-  })
+  return handleCorsPreflight(request, ['POST', 'OPTIONS'])
 }

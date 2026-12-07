@@ -1,7 +1,6 @@
 import { Metadata } from 'next'
 import { notFound } from 'next/navigation'
-import { currentUser } from '@clerk/nextjs/server'
-import { createServerSupabaseClient } from '@/lib/supabase-auth'
+import { requireAdminPageAction } from '@/lib/primitives/auth-guard'
 import ArticlePreview from '@/components/admin/article-preview'
 
 export const metadata: Metadata = {
@@ -16,25 +15,9 @@ interface PreviewPageProps {
 }
 
 export default async function PreviewArticlePage({ params }: PreviewPageProps) {
+  const guard = await requireAdminPageAction('manage_articles')
   const { id } = await params
-  const user = await currentUser()
-  
-  if (!user) {
-    notFound()
-  }
-  
-  const supabase = await createServerSupabaseClient()
-  
-  // Check if user is admin
-  const { data: profile } = await supabase
-    .from('profiles')
-    .select('role')
-    .eq('clerk_id', user.id)
-    .single()
-  
-  if (!profile || profile.role !== 'admin') {
-    notFound()
-  }
+  const supabase = guard.supabase
   
   // Fetch article with category
   const { data: article, error } = await supabase

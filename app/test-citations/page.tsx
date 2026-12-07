@@ -13,6 +13,7 @@ const mockSearchResults: SearchResult[] = [
     title: "NHS Dental Charges 2025 - Official Rates",
     url: "https://www.nhs.uk/nhs-services/dentists/dental-costs/",
     snippet: "NHS dental charges for 2025: Band 1 £26.80, Band 2 £73.50, Band 3 £319.10. These charges apply to all NHS dental treatments in England.",
+    source: "perplexity",
     publishedDate: "2025-01-01",
     relevanceScore: 0.95
   },
@@ -20,6 +21,7 @@ const mockSearchResults: SearchResult[] = [
     title: "Understanding Dental Implant Costs in the UK",
     url: "https://www.dentalhealth.org/dental-implant-costs",
     snippet: "Dental implants in the UK typically cost between £2,000 and £3,500 per tooth. The price varies based on the complexity of the procedure and location.",
+    source: "perplexity",
     publishedDate: "2024-12-15",
     relevanceScore: 0.88
   },
@@ -27,6 +29,7 @@ const mockSearchResults: SearchResult[] = [
     title: "Latest Research on Gum Disease Prevention",
     url: "https://www.nature.com/articles/dental-research-2025",
     snippet: "New research from King's College London shows that regular interdental cleaning reduces gum disease risk by 40%. The study followed 5,000 participants over 3 years.",
+    source: "exa",
     publishedDate: "2025-01-10",
     relevanceScore: 0.82
   }

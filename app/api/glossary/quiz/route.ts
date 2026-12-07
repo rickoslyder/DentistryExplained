@@ -3,6 +3,7 @@ import { createServerSupabaseClient } from '@/lib/supabase-auth'
 import { auth } from '@clerk/nextjs/server'
 import { z } from 'zod'
 import { ApiErrors } from '@/lib/api-errors'
+import { handleBoundaryError, readBoundedJson } from '@/lib/primitives/api-boundary'
 
 const quizResultSchema = z.object({
   term_id: z.string().uuid(),
@@ -14,16 +15,16 @@ const quizResultSchema = z.object({
 // POST - Save quiz result
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json()
+    const { userId } = await auth()
+    if (!userId) {
+      return NextResponse.json({ error: 'Authentication required' }, { status: 401 })
+    }
+
+    const body = await readBoundedJson(request)
     const validation = quizResultSchema.safeParse(body)
     
     if (!validation.success) {
       return ApiErrors.validationError(validation.error)
-    }
-    
-    const { userId } = await auth()
-    if (!userId) {
-      return NextResponse.json({ error: 'Authentication required' }, { status: 401 })
     }
     
     const supabase = await createServerSupabaseClient()
@@ -50,8 +51,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ success: true })
     
   } catch (error) {
-    console.error('Quiz error:', error)
-    return ApiErrors.internalError('glossary-quiz', error)
+    return handleBoundaryError(error, 'glossary-quiz')
   }
 }
 

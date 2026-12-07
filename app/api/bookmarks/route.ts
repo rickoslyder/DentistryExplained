@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { handleBoundaryError, handleCorsPreflight, readBoundedJson } from '@/lib/primitives/api-boundary'
 import { ApiErrors, validateRequestBody, validateQueryParams, paginationSchema, mapDatabaseError } from '@/lib/api-errors'
 import { withAuth, withRateLimit, compose } from '@/lib/api-middleware'
 import { z } from 'zod'
@@ -14,7 +15,12 @@ const createBookmarkHandler = compose(
   withRateLimit(60000, 50), // 50 bookmarks per minute
   withAuth
 )(async (request: NextRequest, context) => {
-  const body = await request.json()
+  let body: unknown
+  try {
+    body = await readBoundedJson(request)
+  } catch (err) {
+    return handleBoundaryError(err, 'bookmarks-post', context.requestId)
+  }
   
   // Validate request body
   const { data: params, error: validationError } = validateRequestBody(
@@ -93,7 +99,7 @@ const getBookmarksHandler = withAuth(async (request: NextRequest, context) => {
     return validationError
   }
   
-  const { category, limit, offset } = params
+  const { category, limit = 20, offset = 0 } = params
   const { userProfile, supabase } = context
 
   let query = supabase
@@ -184,14 +190,5 @@ export const DELETE = deleteBookmarkHandler
 
 // Handle OPTIONS requests for CORS
 export async function OPTIONS(request: NextRequest) {
-  return new NextResponse(null, {
-    status: 200,
-    headers: {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-CSRF-Token, X-Requested-With, Clerk-Backend-API-URL, Clerk-Frontend-API-URL',
-      'Access-Control-Allow-Credentials': 'true',
-      'Access-Control-Max-Age': '86400',
-    }
-  })
+  return handleCorsPreflight(request, ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'])
 }

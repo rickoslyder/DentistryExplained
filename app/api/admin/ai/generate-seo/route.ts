@@ -1,7 +1,12 @@
+import { requireAdminAction } from '@/lib/primitives/auth-guard'
+import {
+  handleBoundaryError,
+  readBoundedJson,
+  safeJsonParse,
+} from '@/lib/primitives/api-boundary'
+import { buildConfiguredProxyFetchOptions, safeFetch } from '@/lib/primitives/http-safe'
 import { NextRequest, NextResponse } from 'next/server'
-import { auth } from '@clerk/nextjs/server'
 import { ApiErrors } from '@/lib/api-errors'
-import { createRouteSupabaseClient } from '@/lib/supabase-auth'
 import { z } from 'zod'
 
 const GenerateSEOSchema = z.object({
@@ -16,25 +21,11 @@ const GenerateSEOSchema = z.object({
 })
 
 export async function POST(request: NextRequest) {
+  const guard = await requireAdminAction('use_admin_ai')
+  if (!guard.ok) return guard.response
+
   try {
-    const { userId } = await auth()
-    if (!userId) {
-      return ApiErrors.unauthorized()
-    }
-
-    const supabase = await createRouteSupabaseClient()
-    
-    const { data: profile, error: profileError } = await supabase
-      .from('profiles')
-      .select('role')
-      .eq('clerk_id', userId)
-      .single()
-
-    if (profileError || profile?.role !== 'admin') {
-      return ApiErrors.forbidden('Admin access required')
-    }
-
-    const body = await request.json()
+    const body = await readBoundedJson(request)
     const validatedData = GenerateSEOSchema.parse(body)
 
     // Build context from available metadata
@@ -87,33 +78,38 @@ Return a JSON object with these exact fields:
   "metaKeywords": ["array", "of", "keywords"]
 }`
 
-    // Call LiteLLM proxy
-    const response = await fetch(`${process.env.LITELLM_PROXY_URL}/v1/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${process.env.LITELLM_API_KEY}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: 'gemini-2.5-flash',
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt }
-        ],
-        temperature: 0.7,
-        max_tokens: 300,
-        response_format: { type: 'json_object' }
-      }),
-    })
+    // Call LiteLLM proxy via SSRF-hardened safeFetch
+    const proxyUrl = process.env.LITELLM_PROXY_URL || ''
+    const response = await safeFetch(
+      `${proxyUrl}/v1/chat/completions`,
+      buildConfiguredProxyFetchOptions(proxyUrl, {
+        method: 'POST',
+        timeoutMs: 30_000,
+        signal: request.signal,
+        headers: {
+          'Authorization': `Bearer ${process.env.LITELLM_API_KEY}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: 'gemini-2.5-flash',
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userPrompt }
+          ],
+          temperature: 0.7,
+          max_tokens: 300,
+          response_format: { type: 'json_object' }
+        }),
+      })
+    )
 
     if (!response.ok) {
-      const error = await response.text()
-      console.error('LiteLLM error:', error)
+      console.error('LiteLLM error:', response.status)
       throw new Error('Failed to generate SEO metadata')
     }
 
-    const result = await response.json()
-    const aiResponse = result.choices[0]?.message?.content
+    const result = await response.json() as any
+    const aiResponse = result.choices?.[0]?.message?.content
 
     if (!aiResponse) {
       throw new Error('No response from AI')
@@ -122,9 +118,9 @@ Return a JSON object with these exact fields:
     // Parse the response
     let seoData: any = {}
     try {
-      seoData = JSON.parse(aiResponse)
-    } catch (e) {
-      console.error('Failed to parse AI response:', aiResponse)
+      seoData = safeJsonParse<any>(aiResponse)
+    } catch {
+      console.error('Failed to parse AI SEO response')
       throw new Error('Failed to parse SEO suggestions')
     }
 
@@ -163,10 +159,6 @@ Return a JSON object with these exact fields:
     })
 
   } catch (error) {
-    if (error instanceof z.ZodError) {
-      return ApiErrors.validation(error)
-    }
-    
-    return ApiErrors.internal(error, 'seo-generation')
+    return handleBoundaryError(error, 'admin-ai-generate-seo')
   }
 }
