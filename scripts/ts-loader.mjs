@@ -1,7 +1,23 @@
 import fs from 'node:fs'
+import { stripTypeScriptTypes } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import ts from 'typescript'
+
+let cachedTs
+async function loadTypeScript() {
+  if (cachedTs !== undefined) return cachedTs
+  try {
+    const mod = await import('typescript')
+    cachedTs = mod.default ?? mod
+  } catch (err) {
+    if (err?.code === 'ERR_MODULE_NOT_FOUND' || err?.code === 'MODULE_NOT_FOUND') {
+      cachedTs = null
+    } else {
+      throw err
+    }
+  }
+  return cachedTs
+}
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const EXTENSIONS = ['.ts', '.tsx', '.mts', '.mjs', '.js', '.cjs']
@@ -71,15 +87,25 @@ export async function load(url, context, nextLoad) {
   ) {
     const filePath = fileURLToPath(url)
     const source = fs.readFileSync(filePath, 'utf8')
-    const { outputText } = ts.transpileModule(source, {
-      fileName: filePath,
-      compilerOptions: {
-        module: ts.ModuleKind.ESNext,
-        target: ts.ScriptTarget.ES2022,
-        jsx: ts.JsxEmit.ReactJSX,
-        esModuleInterop: true,
-      },
-    })
+    const ts = await loadTypeScript()
+    let outputText
+    if (ts) {
+      outputText = ts.transpileModule(source, {
+        fileName: filePath,
+        compilerOptions: {
+          module: ts.ModuleKind.ESNext,
+          target: ts.ScriptTarget.ES2022,
+          jsx: ts.JsxEmit.ReactJSX,
+          esModuleInterop: true,
+        },
+      }).outputText
+    } else if (!url.endsWith('.tsx')) {
+      outputText = stripTypeScriptTypes(source, { mode: 'transform', sourceUrl: url })
+    } else {
+      throw new Error(
+        `Cannot transpile TSX module ${filePath} without the 'typescript' package installed`
+      )
+    }
     return {
       format: 'module',
       source: outputText,
